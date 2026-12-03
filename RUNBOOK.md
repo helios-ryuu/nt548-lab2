@@ -1,6 +1,6 @@
 # Sổ Tay Thực Hành & Báo Cáo — NT548 Lab 02
 
-Hướng dẫn từng bước để thực hành an toàn cả 3 câu của Lab 02, chụp đủ **18 ảnh minh chứng** và tổng hợp nội dung vào **Báo cáo Word**.
+Hướng dẫn từng bước để thực hành an toàn cả 3 câu của Lab 02, chụp đủ **23 ảnh minh chứng** và tổng hợp nội dung vào **Báo cáo Word**.
 
 > **2 Nguyên tắc an toàn bắt buộc:**
 > 1. **Bảo vệ ngân sách 50 USD trên AWS:** Làm **cuốn chiếu từng câu** (chạy xong Câu 1 → `destroy` sạch rồi mới làm Câu 2). Trước khi tắt phiên Learner Lab 4h, luôn kiểm tra lại bằng [Phần 5](#phần-5--kiểm-toán-tài-nguyên-aws-cuối-phiên-chống-hao-50-usd).
@@ -90,18 +90,25 @@ git push -u origin feat/q1-terraform-cicd
 ```
 - Lên GitHub tạo **Pull Request** từ `feat/q1-terraform-cicd` → `main`.
 - Đợi workflow **`Terraform CI/CD (Checkov + Plan/Apply/Destroy)`** chạy xanh (`Checkov Scan & Terraform Validate` → `Terraform Plan: 15 to add`).
-- 📸 **CHỤP MINH CHỨNG:** Lưu kết quả Checkov PASS + `terraform plan` tại **`docs/evidence/q1/q1-03-checkov-pass.png`**.
+- 📸 **CHỤP MINH CHỨNG (3 ảnh vì mỗi màn hình GitHub Actions chỉ xem được từng tab Summary / Job):**
+  - Trang **Summary** hiển thị sơ đồ cả 2 job PR đều xanh → **`docs/evidence/q1/q1-03a-pr-summary.png`**
+  - Log **Job 1** (`Checkov Scan` PASS + `terraform fmt/validate`) → **`docs/evidence/q1/q1-03b-checkov-pass.png`**
+  - Log **Job 2** (`Terraform Plan`: `Plan: 15 to add, 0 to change, 0 to destroy`) → **`docs/evidence/q1/q1-03c-terraform-plan.png`**
 
 ### Bước 2 — Merge PR vào `main` để chạy `terraform apply`
 - Nhấn **Merge pull request** trên GitHub → workflow tự động chạy `terraform apply -auto-approve` và in bảng Outputs.
-- 📸 **CHỤP MINH CHỨNG:**
+- 📸 **CHỤP MINH CHỨNG (4 ảnh — 1 ảnh GitHub Actions + 3 ảnh trên AWS Console):**
   - Log GitHub Actions Apply xanh + Outputs → **`docs/evidence/q1/q1-04-gha-apply-green.png`**
-  - AWS Console (VPC, 2 Subnets, NAT GW, 2 EC2, và file `terraform.tfstate` trong S3) → **`docs/evidence/q1/q1-05-aws-resources.png`**
+  - AWS Console → **VPC → Your VPCs → `nt548-lab2-vpc` → tab `Resource map`** (hiện đủ VPC, 2 Subnets, 2 Route Tables, IGW, NAT GW) → **`docs/evidence/q1/q1-05a-vpc-resource-map.png`**
+  - AWS Console → **EC2 → Instances** (2 máy `nt548-lab2-public-ec2` có Public IP & `nt548-lab2-private-ec2` không có Public IP đều `Running`) → **`docs/evidence/q1/q1-05b-ec2-instances.png`**
+  - AWS Console → **S3 → `nt548-lab2-tfstate-883920785893-us-east-1` → `nt548-lab2/`** (thấy file `terraform.tfstate`) → **`docs/evidence/q1/q1-05c-s3-tfstate.png`**
 
 ### Bước 3 — Hủy hạ tầng ngay sau khi chụp ảnh (`destroy`)
 - Vào tab **Actions** → chọn **`Terraform CI/CD (Checkov + Plan/Apply/Destroy)`** → bấm **Run workflow** (nhánh `main`) → chọn **`action = destroy`**.
 - Workflow sẽ xóa toàn bộ 15 tài nguyên và tự chạy kiểm tra `[PASS] 0 EC2, 0 NAT GW, 0 EIP remaining`.
-- 📸 **CHỤP MINH CHỨNG:** Lưu log Destroy & Audit xanh tại **`docs/evidence/q1/q1-06-gha-destroy-green.png`**.
+- 📸 **CHỤP MINH CHỨNG (2 ảnh):**
+  - Hộp thoại **Run workflow** chọn `branch = main`, `action = destroy` → **`docs/evidence/q1/q1-06a-gha-dispatch-destroy.png`**
+  - Log Destroy xanh + `[PASS] 0 EC2, 0 NAT GW, 0 EIP remaining` → **`docs/evidence/q1/q1-06b-gha-destroy-green.png`**
 - Kéo `main` mới nhất về máy: `git checkout main && git pull origin main`.
 
 ### Nội dung cần đưa vào Báo cáo Word (Câu 1)
@@ -109,7 +116,7 @@ git push -u origin feat/q1-terraform-cicd
 2. **Bảo mật Checkov (`.checkov.yml`):**
    - **6 rule fix thật trong code:** đóng Default SG (`CKV2_AWS_12`), IMDSv2 (`CKV_AWS_79`), mã hóa EBS (`CKV_AWS_8`), `ebs_optimized = true` (`CKV_AWS_135`), tắt tự cấp Public IP ở Public Subnet (`CKV_AWS_130`), giới hạn SSH `/32` (`CKV_AWS_24`); chỉ ngoại lệ inline `CKV_AWS_88` cho Bastion.
    - **5 rule skip có giải thích:** `CKV2_AWS_11` (Flow Logs cần IAM Role & phí CloudWatch), `CKV_AWS_126` (Detailed Monitoring tốn phí), `CKV2_AWS_41` (Learner Lab cấm tạo IAM Profile), `CKV_AWS_382` (cần egress outbound cho NAT/ProxyJump), `CKV2_AWS_5` (SG gắn chéo giữa 2 module).
-3. **Minh chứng thực thi:** Chèn đủ 6 ảnh `q1-01` → `q1-06`.
+3. **Minh chứng thực thi:** Chèn đủ 11 ảnh `q1-01` → `q1-06` (gồm `q1-03a/b/c`, `q1-05a/b/c`, `q1-06a/b`).
 
 ---
 
@@ -213,10 +220,10 @@ rm -f ~/.kube/lab02-config
 
 ---
 
-## Phần 4 — Phối Hợp Nhóm & Checklist 18 Ảnh Minh Chứng
+## Phần 4 — Phối Hợp Nhóm & Checklist 23 Ảnh Minh Chứng
 
 ### 4.1. Checklist ảnh minh chứng (`docs/evidence/`)
-- **Câu 1 (`docs/evidence/q1/` — 6 ảnh):** `q1-01-s3-state.png`, `q1-02-gh-secrets.png`, `q1-03-checkov-pass.png`, `q1-04-gha-apply-green.png`, `q1-05-aws-resources.png`, `q1-06-gha-destroy-green.png`
+- **Câu 1 (`docs/evidence/q1/` — 11 ảnh):** `q1-01-s3-state.png`, `q1-02-gh-secrets.png`, `q1-03a-pr-summary.png`, `q1-03b-checkov-pass.png`, `q1-03c-terraform-plan.png`, `q1-04-gha-apply-green.png`, `q1-05a-vpc-resource-map.png`, `q1-05b-ec2-instances.png`, `q1-05c-s3-tfstate.png`, `q1-06a-gha-dispatch-destroy.png`, `q1-06b-gha-destroy-green.png`
 - **Câu 2 (`docs/evidence/q2/` — 5 ảnh + 1 log):** `q2-01-aws-iam-codebuild-limit.png` *(kèm `sop0-aws-permissions.txt`)*, `q2-02-codecommit-repo.png`, `q2-03-cfnlint-taskcat-package.png`, `q2-04-cfn-nested-deployed.png`, `q2-05-cleanup.png`
 - **Câu 3 (`docs/evidence/q3/` — 7 ảnh):** `q3-01-podman-compose-up.png`, `q3-02-kind-isolated-nodes.png`, `q3-03-jenkins-stage-view.png`, `q3-04-sonarqube-quality-gate.png`, `q3-05-trivy-scan-report.png`, `q3-06-dockerhub-images.png`, `q3-07-k8s-pods-curl-ok.png`
 
