@@ -1,0 +1,42 @@
+# ==============================================================================
+# AWS CodeBuild Build Specification — NT548 Lab 02 (Standard AWS Native Parity)
+# Ghi chu: Tren AWS Academy Learner Lab, CodeBuild bi AccessDeniedException va
+# LabRole thieu trust policy cho CodeBuild/CodePipeline (xem docs/evidence/q2/sop0-aws-permissions.txt).
+# Quy trinh trong file nay duoc giu chuan AWS CodeBuild va thuc thi tuong duong
+# qua `.github/workflows/cloudformation.yml`.
+# ==============================================================================
+version: 0.2
+
+env:
+  variables:
+    AWS_DEFAULT_REGION: "us-east-1"
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+    commands:
+      - pip install --no-cache-dir cfn-lint taskcat
+
+  pre_build:
+    commands:
+      - echo "=== [1/3] Running cfn-lint & CloudFormation validate-template ==="
+      - (cd cloudformation && cfn-lint main.yaml templates/*.yaml)
+      - aws cloudformation validate-template --template-body file://cloudformation/main.yaml
+
+  build:
+    commands:
+      - echo "=== [2/3] Packaging Nested Templates to S3 (${CFN_PACKAGE_BUCKET}) ==="
+      - |
+        aws cloudformation package \
+          --template-file cloudformation/main.yaml \
+          --s3-bucket "${CFN_PACKAGE_BUCKET}" \
+          --s3-prefix "packages" \
+          --output-template-file cloudformation/packaged-template.yaml
+      - echo "=== [3/3] Running Taskcat Automated Deployment Test (us-east-1) ==="
+      - (cd cloudformation && taskcat test run)
+
+artifacts:
+  files:
+    - cloudformation/packaged-template.yaml
+  discard-paths: yes
