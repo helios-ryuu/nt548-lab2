@@ -1,0 +1,24 @@
+# ==============================================================================
+# Checkov Configuration — NT548 Lab 02 (Terraform Security & Compliance)
+# Lưu ý: Các rule cơ bản (CKV2_AWS_12, CKV_AWS_79, CKV_AWS_8, CKV_AWS_130,
+# CKV_AWS_135, CKV_AWS_24) đều được FIX THẬT trong mã nguồn Terraform.
+# Chỉ bỏ qua các rule bất khả thi / phát sinh chi phí trên AWS Academy Learner Lab.
+# ==============================================================================
+framework:
+  - terraform
+
+compact: true
+quiet: false
+soft-fail: false
+
+skip-check:
+  # VPC Flow Logs yêu cầu tạo mới IAM Role & CloudWatch Logs (bị hạn chế IAM & tốn phí trên Learner Lab)
+  - CKV2_AWS_11
+  # EC2 Detailed Monitoring (1-minute metrics) phát sinh thêm chi phí CloudWatch trên ngân sách 50 USD
+  - CKV_AWS_126
+  # Learner Lab cấm tạo custom IAM Instance Profile; tránh gắn LabInstanceProfile dư quyền (least privilege)
+  - CKV2_AWS_41
+  # Security Group egress 0.0.0.0/0 cần thiết cho Bastion ProxyJump & Private EC2 test curl HTTPS/DNS/ICMP qua NAT GW
+  - CKV_AWS_382
+  # Cross-module false positive: Security Groups ở modules/security_group được gắn vào EC2 ở module anh em modules/ec2
+  - CKV2_AWS_5

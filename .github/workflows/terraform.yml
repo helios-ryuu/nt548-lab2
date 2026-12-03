@@ -1,0 +1,149 @@
+name: Terraform CI/CD (Checkov + Plan/Apply/Destroy)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Terraform action to execute"
+        required: true
+        default: "plan"
+        type: choice
+        options:
+          - plan
+          - apply
+          - destroy
+
+concurrency:
+  group: terraform-aws-us-east-1
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  security-and-validate:
+    name: Checkov Scan & Terraform Validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Checkov IaC Security Scan
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: terraform
+          config_file: terraform/.checkov.yml
+          soft_fail: false
+          output_format: cli
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.11.4
+          terraform_wrapper: false
+
+      - name: Terraform Format Check
+        run: terraform -chdir=terraform fmt -check -recursive
+
+      - name: Terraform Init (No Backend)
+        run: terraform -chdir=terraform init -backend=false
+
+      - name: Terraform Validate
+        run: terraform -chdir=terraform validate
+
+  terraform-deploy:
+    name: Terraform Plan / Apply / Destroy
+    needs: security-and-validate
+    runs-on: ubuntu-latest
+    env:
+      TF_VAR_my_ip_cidr: ${{ secrets.MY_IP_CIDR }}
+      TF_VAR_key_name: ${{ secrets.EC2_KEY_NAME }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.11.4
+          terraform_wrapper: false
+
+      - name: Configure AWS Credentials (Learner Lab STS)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Validate Required Secrets
+        run: |
+          if [ -z "${{ secrets.TF_STATE_BUCKET }}" ]; then
+            echo "::error::Missing required GitHub Secret: TF_STATE_BUCKET"
+            exit 1
+          fi
+          if [ -z "${{ secrets.MY_IP_CIDR }}" ]; then
+            echo "::error::Missing required GitHub Secret: MY_IP_CIDR"
+            exit 1
+          fi
+          if [ -z "${{ secrets.EC2_KEY_NAME }}" ]; then
+            echo "::error::Missing required GitHub Secret: EC2_KEY_NAME"
+            exit 1
+          fi
+
+      - name: Terraform Init (S3 Remote State)
+        run: |
+          terraform -chdir=terraform init -reconfigure \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="region=us-east-1"
+
+      - name: Terraform Plan
+        if: >-
+          github.event_name == 'pull_request' ||
+          (github.event_name == 'workflow_dispatch' && inputs.action == 'plan')
+        run: terraform -chdir=terraform plan -no-color
+
+      - name: Terraform Apply
+        if: >-
+          github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && inputs.action == 'apply')
+        run: |
+          terraform -chdir=terraform plan -out=lab2.tfplan -no-color
+          terraform -chdir=terraform apply -auto-approve -no-color lab2.tfplan
+          terraform -chdir=terraform output
+
+      - name: Terraform Destroy
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
+        run: terraform -chdir=terraform destroy -auto-approve -no-color
+
+      - name: AWS Cleanup Audit (SOP 5)
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
+        run: |
+          set -euo pipefail
+          EC2_COUNT=$(aws ec2 describe-instances --region us-east-1 \
+            --filters "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+            --query 'length(Reservations[].Instances[])' --output text)
+          NAT_COUNT=$(aws ec2 describe-nat-gateways --region us-east-1 \
+            --filter "Name=state,Values=pending,available" \
+            --query 'length(NatGateways)' --output text)
+          EIP_COUNT=$(aws ec2 describe-addresses --region us-east-1 \
+            --query 'length(Addresses)' --output text)
+          echo "Cleanup Audit (us-east-1) -> EC2=${EC2_COUNT}, NAT=${NAT_COUNT}, EIP=${EIP_COUNT}"
+          if [ "${EC2_COUNT}" -ne 0 ] || [ "${NAT_COUNT}" -ne 0 ] || [ "${EIP_COUNT}" -ne 0 ]; then
+            echo "::error::AWS resources still remain after destroy!"
+            aws ec2 describe-instances --region us-east-1 --filters "Name=instance-state-name,Values=pending,running,stopping,stopped" --output table || true
+            aws ec2 describe-nat-gateways --region us-east-1 --filter "Name=state,Values=pending,available" --output table || true
+            aws ec2 describe-addresses --region us-east-1 --output table || true
+            exit 1
+          fi
+          echo "[PASS] 0 EC2, 0 NAT GW, 0 EIP remaining."

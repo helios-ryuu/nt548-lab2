@@ -1,244 +1,243 @@
-# RUNBOOK — NT548 Lab 02 (Sổ Tay Vận Hành 3 Pipeline CI/CD & Phối Hợp Nhóm)
+# Sổ Tay Thực Hành & Báo Cáo — NT548 Lab 02
 
-Tài liệu quy trình chuẩn (SOP) giúp **Tech Lead** vận hành an toàn cả 3 câu của Lab 02 (bảo vệ ngân sách 50 USD trên AWS và bảo vệ tuyệt đối cụm Kubernetes sẵn có trên máy Fedora) và giúp **3 thành viên hỗ trợ** chuẩn bị app mẫu, chạy test, chụp minh chứng, đẩy báo cáo.
+Hướng dẫn từng bước để thực hành an toàn cả 3 câu của Lab 02, chụp đủ **18 ảnh minh chứng** và tổng hợp nội dung vào **Báo cáo Word**.
+
+> **2 Nguyên tắc an toàn bắt buộc:**
+> 1. **Bảo vệ ngân sách 50 USD trên AWS:** Làm **cuốn chiếu từng câu** (chạy xong Câu 1 → `destroy` sạch rồi mới làm Câu 2). Trước khi tắt phiên Learner Lab 4h, luôn kiểm tra lại bằng [Phần 5](#phần-5--kiểm-toán-tài-nguyên-aws-cuối-phiên-chống-hao-50-usd).
+> 2. **Bảo vệ máy Fedora (Câu 3):** Mọi volume Podman phải gắn nhãn **`:Z`** (SELinux), và cụm `kind` Lab 02 chỉ xuất kubeconfig ra **`~/.kube/lab02-config`** — **không chạm vào `~/.kube/config`** của cụm K8s 3-node sẵn có.
 
 ---
 
-## SOP 0 — Kiểm Tra Quyền Learner Lab & Làm Mới Secrets (Chạy Đầu Phiên 4h)
+## Phần 0 — Chuẩn Bị Đầu Phiên AWS (Chung cho Câu 1 & Câu 2)
 
-### 0.1. Kiểm tra năng lực sandbox (chỉ làm 1 lần ngày 21–22/11/2026)
-Sau khi `Start Lab` và nạp `~/.aws/credentials` (region `us-east-1`), kiểm tra ngay các dịch vụ Câu 2 có được Learner Lab cấp phép không:
+### 0.1. Bật Learner Lab & Kiểm tra quyền AWS
+Sau khi nhấn **Start Lab**, copy credentials từ **AWS Details → AWS CLI: Show** vào `~/.aws/credentials` (region `us-east-1`), rồi kiểm tra nhanh:
 ```bash
 aws sts get-caller-identity
-aws iam get-role --role-name LabRole --query 'Role.Arn' --output text
-aws codecommit list-repositories --region us-east-1
+aws iam get-role --role-name LabRole --query 'Role.AssumeRolePolicyDocument.Statement[].Principal.Service' --output text
 aws codebuild list-projects --region us-east-1
 aws codepipeline list-pipelines --region us-east-1
 ```
-- Nếu **tất cả trả về thành công** (hoặc danh sách rỗng `[]`): triển khai Câu 2 đúng theo chuẩn CodeCommit → CodeBuild → CodePipeline.
-- Nếu **bị `AccessDenied`** ở CodeCommit hoặc CodePipeline: chụp lại màn hình lỗi ngay để đưa vào mục *Khó khăn* trong Báo cáo Word và kích hoạt phương án dự phòng ở [SOP 2.4](#24-phương-án-dự-phòng-nếu-learner-lab-chặn-quyền-codecommit--codepipeline).
+- **Tài khoản thực hành (`883920785893`):**
+  - `CodeCommit` và `CloudFormation` **chạy được bình thường**.
+  - `CodeBuild` bị `AccessDeniedException`, `iam:CreateRole` bị `AccessDenied`, và `LabRole` không cho `CodePipeline` thực hiện `AssumeRole` (`InvalidStructureException`) — đã lưu log đầy đủ tại `docs/evidence/q2/sop0-aws-permissions.txt`.
+  - Do đó Câu 2 sử dụng mô hình **Hybrid**: lưu mã nguồn thật trên **AWS CodeCommit (`nt548-lab2-cfn`)**, giữ **`buildspec.yml` chuẩn**, và chạy bước test/deploy tự động bằng **GitHub Actions**.
 
-### 0.2. Cập nhật GitHub Repository Secrets (mỗi khi bắt đầu phiên 4h mới)
-Vào GitHub repo `nt548-lab2` → **Settings → Secrets and variables → Actions** và cập nhật:
-- `AWS_ACCESS_KEY_ID`
-- `AWS_SECRET_ACCESS_KEY`
-- `AWS_SESSION_TOKEN`
-- Các biến cấu hình ổn định (chỉ nhập 1 lần): `TF_STATE_BUCKET`, `MY_IP_CIDR`, `EC2_KEY_NAME`.
+> 📸 **CHỤP MINH CHỨNG (Câu 2):** Chụp màn hình terminal báo lỗi quyền `CodeBuild` / `CodePipeline` lưu tại **`docs/evidence/q2/q2-01-aws-iam-codebuild-limit.png`**.
 
----
-
-## SOP 1 — Câu 1: Terraform + GitHub Actions + Checkov (3 Điểm)
-
-### 1.1. Bootstrap S3 Remote State (Bắt buộc — KHÔNG dùng local state)
+### 0.2. Tạo 2 S3 Bucket & Xác nhận CodeCommit (chỉ làm 1 lần)
 ```bash
 export AWS_REGION=us-east-1
 ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 export TF_STATE_BUCKET="nt548-lab2-tfstate-${ACCOUNT_ID}-${AWS_REGION}"
+export CFN_PACKAGE_BUCKET="nt548-lab2-cfn-pkg-${ACCOUNT_ID}-${AWS_REGION}"
 
+# 1. Bucket lưu Terraform Remote State (Câu 1)
 aws s3 mb "s3://${TF_STATE_BUCKET}" --region "${AWS_REGION}"
-aws s3api put-bucket-versioning \
-  --bucket "${TF_STATE_BUCKET}" \
-  --versioning-configuration Status=Enabled
-aws s3api put-public-access-block \
-  --bucket "${TF_STATE_BUCKET}" \
-  --public-access-block-configuration \
-    BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-```
-> Cấu hình `backend "s3"` trong `terraform/backend.tf` sử dụng `use_lockfile = true` (Terraform `>= 1.10`) để khóa state trực tiếp trên S3 mà không cần tạo DynamoDB table.
+aws s3api put-bucket-versioning --bucket "${TF_STATE_BUCKET}" --versioning-configuration Status=Enabled
+aws s3api put-public-access-block --bucket "${TF_STATE_BUCKET}" \
+  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
 
-### 1.2. Hardening & Quét Checkov Local trước khi Push
+# 2. Bucket lưu Nested Templates cho `aws cloudformation package` (Câu 2)
+aws s3 mb "s3://${CFN_PACKAGE_BUCKET}" --region "${AWS_REGION}"
+aws s3api put-public-access-block --bucket "${CFN_PACKAGE_BUCKET}" \
+  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+
+# 3. Xác nhận/tạo repo AWS CodeCommit cho Câu 2
+aws codecommit get-repository --repository-name nt548-lab2-cfn --region "${AWS_REGION}" >/dev/null 2>&1 || \
+  aws codecommit create-repository --repository-name nt548-lab2-cfn \
+    --repository-description "NT548 Lab 02 CloudFormation Nested Stacks" --region "${AWS_REGION}"
+```
+
+> 📸 **CHỤP MINH CHỨNG (Câu 1):** Chụp AWS S3 Console hiển thị bucket `nt548-lab2-tfstate-...` đã bật Versioning & Block Public Access lưu tại **`docs/evidence/q1/q1-01-s3-state.png`**.
+
+### 0.3. Nạp GitHub Repository Secrets
+Vào GitHub repo `nt548-lab2` → **Settings → Secrets and variables → Actions → Repository secrets → New repository secret** và nhập **7 Secrets**:
+
+| Tên Secret | Giá Trị Nhập *(Account `883920785893`)* | Tần Suất & Cách Lấy |
+| :--- | :--- | :--- |
+| `AWS_ACCESS_KEY_ID` | *(Copy từ AWS Details)* | **Mỗi phiên 4h** — Learner Lab → **AWS Details → AWS CLI: Show** |
+| `AWS_SECRET_ACCESS_KEY` | *(Copy từ AWS Details)* | **Mỗi phiên 4h** — Như trên |
+| `AWS_SESSION_TOKEN` | *(Copy từ AWS Details)* | **Mỗi phiên 4h** — Như trên |
+| `TF_STATE_BUCKET` | `nt548-lab2-tfstate-883920785893-us-east-1` | **1 lần** — Dùng cho Câu 1 |
+| `CFN_PACKAGE_BUCKET` | `nt548-lab2-cfn-pkg-883920785893-us-east-1` | **1 lần** — Dùng cho Câu 2 |
+| `MY_IP_CIDR` | `<IP_CUA_BAN>/32` *(VD: `113.161.x.x/32`)* | **1 lần** *(đổi Wi-Fi thì cập nhật)* — Bắt buộc có `/32` |
+| `EC2_KEY_NAME` | `vockey` | **1 lần** — Key Pair mặc định của Learner Lab |
+
+**Lệnh in nhanh 4 giá trị cố định để copy trực tiếp:**
 ```bash
-cd /home/helios/main/projects/nt548-lab2/terraform
-checkov -d . --config-file .checkov.yml
+ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+echo "TF_STATE_BUCKET    = nt548-lab2-tfstate-${ACCOUNT_ID}-us-east-1"
+echo "CFN_PACKAGE_BUCKET = nt548-lab2-cfn-pkg-${ACCOUNT_ID}-us-east-1"
+echo "MY_IP_CIDR         = $(curl -s https://checkip.amazonaws.com)/32"
+echo "EC2_KEY_NAME       = $(aws ec2 describe-key-pairs --region us-east-1 --query 'KeyPairs[0].KeyName' --output text)"
 ```
-**Nguyên tắc xử lý cảnh báo Checkov (để ghi điểm tối đa):**
-1. **Fix thật trong code** các lỗi bảo mật cơ bản: đóng Default SG (`CKV2_AWS_12`), bật IMDSv2 (`http_tokens = "required"`), mã hóa EBS (`encrypted = true`), không mở SSH `0.0.0.0/0` (`CKV_AWS_24`), tắt public IP mặc định ở Private Subnet.
-2. **Chỉ skip có giải thích** trong `.checkov.yml` các rule bất khả thi hoặc tốn phí trên Learner Lab (ví dụ: KMS CMK bị giới hạn IAM, VPC Flow Logs phát sinh thêm IAM Role/CloudWatch). Ghi rõ bảng đối chiếu này vào Báo cáo Word.
 
-### 1.3. Chạy GitHub Actions & Hủy Hạ Tầng Ngay Sau Demo
-1. Push nhánh tính năng hoặc tạo PR → GitHub Actions chạy `checkov` + `terraform fmt/validate` + `terraform plan`.
-2. Merge vào `main` → GitHub Actions chạy `terraform apply -auto-approve`.
-3. Kiểm tra tài nguyên trên AWS Console/CLI & chụp ảnh minh chứng (`q1-*`).
-4. **Hủy hạ tầng ngay lập tức:** Vào tab **Actions** → chọn workflow **Terraform CI/CD** → bấm **Run workflow** → chọn `action = destroy`.
-5. Xác minh lại bằng [SOP 5](#sop-5--checklist-kiểm-toán-aws-cuối-phiên-chống-cháy-50-usd).
+> 📸 **CHỤP MINH CHỨNG (Câu 1):** Chụp màn hình danh sách Secrets trên GitHub lưu tại **`docs/evidence/q1/q1-02-gh-secrets.png`**.
 
 ---
 
-## SOP 2 — Câu 2: CloudFormation + CodeCommit + CodeBuild + CodePipeline (3 Điểm)
+## Phần 1 — Câu 1: Terraform + Checkov + GitHub Actions (3 Điểm)
 
-### 2.1. Tạo CodeCommit Repo & Push bằng `git-remote-codecommit`
-Do AWS Academy Learner Lab không cho tạo IAM User (không có Git HTTPS credentials tĩnh), bắt buộc dùng `git-remote-codecommit` với STS credentials hiện hành:
+### Bước 1 — Mở Pull Request để chạy Checkov & `terraform plan`
+*(Không cần cài Checkov trên máy cá nhân; GitHub Actions tự chạy trong workflow).*
 ```bash
-# Cài đặt công cụ (1 lần)
-pip install --user git-remote-codecommit cfn-lint taskcat
-
-# Tạo repository trên CodeCommit (us-east-1)
-aws codecommit create-repository \
-  --repository-name nt548-lab2-cfn \
-  --repository-description "NT548 Lab 02 CloudFormation Nested Stacks" \
-  --region us-east-1
-
-# Push mã nguồn CloudFormation lên CodeCommit
-git remote add codecommit codecommit::us-east-1://nt548-lab2-cfn || \
-  git remote set-url codecommit codecommit::us-east-1://nt548-lab2-cfn
-git push codecommit main
+git checkout -b feat/q1-terraform-cicd
+git add .github/workflows/terraform.yml terraform/ diagrams/1-architecture.drawio diagrams/1-architecture-4x.png docs/evidence/q1/ ARCHITECTURE.md RUNBOOK.md WBS.md
+git status -s   # Đảm bảo CHƯA add cloudformation/ hay .github/workflows/cloudformation.yml
+git commit -m "feat(q1): add Terraform modules, S3 backend, Checkov and GitHub Actions"
+git push -u origin feat/q1-terraform-cicd
 ```
+- Lên GitHub tạo **Pull Request** từ `feat/q1-terraform-cicd` → `main`.
+- Đợi workflow **`Terraform CI/CD (Checkov + Plan/Apply/Destroy)`** chạy xanh (`Checkov Scan & Terraform Validate` → `Terraform Plan: 15 to add`).
+- 📸 **CHỤP MINH CHỨNG:** Lưu kết quả Checkov PASS + `terraform plan` tại **`docs/evidence/q1/q1-03-checkov-pass.png`**.
 
-### 2.2. Kiểm thử Local trước khi chạy CodeBuild (`cfn-lint`, `taskcat`, `package`)
-```bash
-cd /home/helios/main/projects/nt548-lab2/cloudformation
+### Bước 2 — Merge PR vào `main` để chạy `terraform apply`
+- Nhấn **Merge pull request** trên GitHub → workflow tự động chạy `terraform apply -auto-approve` và in bảng Outputs.
+- 📸 **CHỤP MINH CHỨNG:**
+  - Log GitHub Actions Apply xanh + Outputs → **`docs/evidence/q1/q1-04-gha-apply-green.png`**
+  - AWS Console (VPC, 2 Subnets, NAT GW, 2 EC2, và file `terraform.tfstate` trong S3) → **`docs/evidence/q1/q1-05-aws-resources.png`**
 
-# 1. Kiểm tra cú pháp CloudFormation
-cfn-lint main.yaml templates/*.yaml
+### Bước 3 — Hủy hạ tầng ngay sau khi chụp ảnh (`destroy`)
+- Vào tab **Actions** → chọn **`Terraform CI/CD (Checkov + Plan/Apply/Destroy)`** → bấm **Run workflow** (nhánh `main`) → chọn **`action = destroy`**.
+- Workflow sẽ xóa toàn bộ 15 tài nguyên và tự chạy kiểm tra `[PASS] 0 EC2, 0 NAT GW, 0 EIP remaining`.
+- 📸 **CHỤP MINH CHỨNG:** Lưu log Destroy & Audit xanh tại **`docs/evidence/q1/q1-06-gha-destroy-green.png`**.
+- Kéo `main` mới nhất về máy: `git checkout main && git pull origin main`.
 
-# 2. Kiểm thử triển khai bằng Taskcat (KHÓA CHẶT 1 REGION: us-east-1 trong .taskcat.yml)
-taskcat test run --no-delete-on-failure=false
-```
-> **CẢNH BÁO NGÂN SÁCH VỚI TASKCAT:** Taskcat tạo **CloudFormation Stack thật** trên AWS (có cả NAT Gateway + EC2) rồi mới tự xóa!
-> - Luôn khóa `regions: [us-east-1]` trong `.taskcat.yml`.
-> - Nếu lệnh `taskcat` hoặc CodeBuild bị ngắt giữa chừng, **phải kiểm tra AWS CloudFormation Console ngay** để xóa tay các stack tên `tCaT-*` mồ côi!
-
-### 2.3. Quy trình trong `buildspec.yml` & CodePipeline (`LabRole`)
-1. Tạo S3 Artifact/Package bucket (`nt548-lab2-cfn-pkg-<account-id>-us-east-1`).
-2. `buildspec.yml` trong **AWS CodeBuild** chạy tuần tự 3 bước:
-   - `install / pre_build`: cài `cfn-lint` và `taskcat`, chạy `cfn-lint`.
-   - `build`: chạy `taskcat test run` (tạo và tự xóa stack test trên `us-east-1`).
-   - `post_build`: chạy **`aws cloudformation package`** để đẩy toàn bộ nested templates lên S3 và xuất artifact `packaged-template.yaml`:
-     ```bash
-     aws cloudformation package \
-       --template-file cloudformation/main.yaml \
-       --s3-bucket "${CFN_PACKAGE_BUCKET}" \
-       --s3-prefix "packages" \
-       --output-template-file packaged-template.yaml
-     ```
-3. Tạo **AWS CodePipeline** gồm 3 Stage (chọn **`LabRole`** cho cả Service Role của CodeBuild, CodePipeline và CloudFormation Deploy Action):
-   - **Source:** AWS CodeCommit (`nt548-lab2-cfn`, branch `main`).
-   - **Build:** AWS CodeBuild (chạy `buildspec.yml`, xuất `packaged-template.yaml`).
-   - **Deploy:** AWS CloudFormation (`Create or update a stack`, template `BuildArtifact::packaged-template.yaml`).
-4. Sau khi pipeline xanh và chụp ảnh minh chứng xong → xóa Production Stack (`nt548-lab2-cfn-prod`), kiểm tra 0 stack `tCaT-*` sót lại theo [SOP 5](#sop-5--checklist-kiểm-toán-aws-cuối-phiên-chống-cháy-50-usd).
-
-### 2.4. Phương án dự phòng nếu Learner Lab chặn quyền CodeCommit / CodePipeline
-- Nếu **CodeCommit bị chặn** nhưng CodePipeline chạy được: đổi Stage Source của CodePipeline sang **GitHub (CodeStar Connection)** hoặc **Amazon S3** (zip artifact), giữ nguyên CodeBuild (`cfn-lint` + `taskcat` + `package`) và CloudFormation Deploy.
-- Nếu **`LabRole` bị chặn `iam:PassRole` hoặc CodeBuild/CodePipeline bị khóa trong sandbox**: chạy đầy đủ `cfn-lint` + `taskcat` + `aws cloudformation package/deploy` qua **GitHub Actions** (mô phỏng y nguyên 3 stage), đồng thời đính kèm ảnh lỗi `AccessDenied` từ AWS Console vào mục *Khó khăn & Đề xuất* của Báo cáo Word.
+### Nội dung cần đưa vào Báo cáo Word (Câu 1)
+1. **Kiến trúc & Remote State:** Chèn sơ đồ [1-architecture-4x.png](./diagrams/1-architecture-4x.png); giải thích lý do dùng S3 Remote State (`use_lockfile = true`, khóa state trên S3 thay DynamoDB) để Runner GitHub Actions có thể `destroy` chính xác hạ tầng.
+2. **Bảo mật Checkov (`.checkov.yml`):**
+   - **6 rule fix thật trong code:** đóng Default SG (`CKV2_AWS_12`), IMDSv2 (`CKV_AWS_79`), mã hóa EBS (`CKV_AWS_8`), `ebs_optimized = true` (`CKV_AWS_135`), tắt tự cấp Public IP ở Public Subnet (`CKV_AWS_130`), giới hạn SSH `/32` (`CKV_AWS_24`); chỉ ngoại lệ inline `CKV_AWS_88` cho Bastion.
+   - **5 rule skip có giải thích:** `CKV2_AWS_11` (Flow Logs cần IAM Role & phí CloudWatch), `CKV_AWS_126` (Detailed Monitoring tốn phí), `CKV2_AWS_41` (Learner Lab cấm tạo IAM Profile), `CKV_AWS_382` (cần egress outbound cho NAT/ProxyJump), `CKV2_AWS_5` (SG gắn chéo giữa 2 module).
+3. **Minh chứng thực thi:** Chèn đủ 6 ảnh `q1-01` → `q1-06`.
 
 ---
 
-## SOP 3 — Câu 3: Jenkins + SonarQube + Trivy + Podman Compose + `kind` (4 Điểm — Fedora Local)
+## Phần 2 — Câu 2: CloudFormation + CodeCommit + `cfn-lint` / `Taskcat` (3 Điểm)
 
-> **RÀNG BUỘC AN TOÀN TỐI THƯỢNG TRÊN MÁY FEDORA:**
-> 1. **SELinux Enforcing:** Mọi bind mount trong `infra-local/podman-compose.yml` **BẮT BUỘC** có hậu tố **`:Z`** (ví dụ `./jenkins_home:/var/jenkins_home:Z`).
-> 2. **Cách ly Kubernetes tuyệt đối:** Cụm `kind` của Lab 02 **CHỈ ĐƯỢC** xuất kubeconfig ra **`~/.kube/lab02-config`**. **TUYỆT ĐỐI KHÔNG** chạy `kind create cluster` thiếu cờ `--kubeconfig ~/.kube/lab02-config` và **KHÔNG** chỉnh sửa `~/.kube/config` mặc định của cụm 3-node sẵn có!
-
-### 3.1. Chuẩn bị môi trường Fedora Host
+### Bước 1 — Mở Pull Request để chạy `cfn-lint`, `package` & `Taskcat`
 ```bash
-# 1. Tham số kernel bắt buộc để SonarQube (Elasticsearch) khởi động thành công
+git checkout -b feat/q2-cfn-cicd
+git add cloudformation/ .github/workflows/cloudformation.yml diagrams/2-architecture.drawio diagrams/2-architecture-4x.png docs/evidence/q2/
+git commit -m "feat(q2): add CloudFormation nested stacks, Taskcat, buildspec and CI/CD workflow"
+git push -u origin feat/q2-cfn-cicd
+```
+- Lên GitHub tạo **Pull Request** từ `feat/q2-cfn-cicd` → `main`.
+- Workflow **`CloudFormation CI/CD (Hybrid Pipeline)`** sẽ chạy `cfn-lint` → `aws cloudformation package` (upload template con lên S3) → **`taskcat test run`** (khóa cứng `us-east-1`, tạo thử stack `tCaT-*` rồi tự xóa; có bước dự phòng tự xóa nếu `tCaT-*` bị treo).
+- 📸 **CHỤP MINH CHỨNG:** Lưu log GitHub Actions chạy xanh `cfn-lint` + `package` + `taskcat` tại **`docs/evidence/q2/q2-03-cfnlint-taskcat-package.png`**.
+
+### Bước 2 — Merge PR vào `main` để đồng bộ CodeCommit & Deploy Nested Stacks
+- Nhấn **Merge pull request** → workflow tự động đẩy mã nguồn lên **AWS CodeCommit (`nt548-lab2-cfn`)**, đóng gói lại và chạy `aws cloudformation deploy` tạo Root Stack `nt548-lab2-cfn-prod` (`VpcStack`, `SecurityGroupStack`, `Ec2Stack`).
+- 📸 **CHỤP MINH CHỨNG:**
+  - AWS CodeCommit Console hiển thị repo `nt548-lab2-cfn` đã có code → **`docs/evidence/q2/q2-02-codecommit-repo.png`**
+  - AWS CloudFormation Console hiển thị Root Stack + 3 Nested Stacks `CREATE_COMPLETE` → **`docs/evidence/q2/q2-04-cfn-nested-deployed.png`**
+
+### Bước 3 — Hủy Stack & Kiểm toán cuối phiên (`destroy`)
+- Vào tab **Actions** → chọn **`CloudFormation CI/CD (Hybrid Pipeline)`** → **Run workflow** (nhánh `main`) → chọn **`action = destroy`**.
+- Workflow xóa stack `nt548-lab2-cfn-prod`, dọn sạch mọi `tCaT-*` (nếu có) và chạy kiểm toán **SOP 5**.
+- 📸 **CHỤP MINH CHỨNG:** Lưu log Destroy + Cleanup Audit xanh tại **`docs/evidence/q2/q2-05-cleanup.png`**.
+- Kéo `main` mới nhất về máy (`git checkout main && git pull origin main`) và chạy lại [Phần 5](#phần-5--kiểm-toán-tài-nguyên-aws-cuối-phiên-chống-hao-50-usd) trước khi kết thúc phiên AWS.
+
+### Nội dung cần đưa vào Báo cáo Word (Câu 2)
+1. **Kiến trúc & Nâng cấp từ Lab 01:** Chèn sơ đồ [2-architecture-4x.png](./diagrams/2-architecture-4x.png); giải thích việc chuyển `TemplateURL` sang đường dẫn tương đối (`templates/*.yaml`) để dùng `aws cloudformation package` và bỏ `GroupName` / `LaunchTemplateName` cố định để tránh trùng tên khi Taskcat chạy test.
+2. **Giải trình giới hạn Learner Lab (mục Khó khăn & Giải pháp):** Đưa ảnh `q2-01-aws-iam-codebuild-limit.png` + log `docs/evidence/q2/sop0-aws-permissions.txt` chứng minh CodeBuild & CodePipeline bị chặn quyền IAM, kèm thiết kế chuẩn `cloudformation/buildspec.yml` và mô hình Hybrid dùng CodeCommit thật + GitHub Actions.
+3. **Minh chứng thực thi:** Chèn đủ 5 ảnh `q2-01` → `q2-05`.
+
+---
+
+## Phần 3 — Câu 3: Microservices CI/CD trên Fedora Local (4 Điểm — \$0 AWS)
+
+### 3.1. Chuẩn bị môi trường máy Fedora
+```bash
 sudo sysctl -w vm.max_map_count=262144
 sudo sysctl -w fs.file-max=131072
-
-# 2. Kích hoạt rootless Podman socket (cho phép Jenkins / công cụ build giao tiếp nếu cần)
 systemctl --user enable --now podman.socket
-ls -l "${XDG_RUNTIME_DIR}/podman/podman.sock"
-
-# 3. Kiểm tra phiên bản công cụ
-podman --version
-podman-compose --version
-kind version
-kubectl version --client
-trivy --version
+podman --version && podman-compose --version && kind version && kubectl version --client && trivy --version
 ```
 
-### 3.2. Khởi tạo cụm `kind` cách ly hoàn toàn (`~/.kube/lab02-config`)
+### 3.2. Khởi động Jenkins & SonarQube bằng Podman Compose (`:Z`)
 ```bash
-# Lưu timestamp gốc của ~/.kube/config để đối chiếu sau khi tạo cluster
+cd /home/helios/main/projects/nt548-lab2/infra-local
+mkdir -p jenkins_home sonarqube_data sonarqube_logs sonarqube_extensions postgres_data
+podman-compose up -d
+podman-compose ps
+```
+- **Jenkins UI:** `http://localhost:8080` (lấy mật khẩu lần đầu: `podman exec <jenkins-container> cat /var/jenkins_home/secrets/initialAdminPassword`).
+- **SonarQube UI:** `http://localhost:9000` (mặc định `admin` / `admin`, đổi mật khẩu và tạo Token).
+- 📸 **CHỤP MINH CHỨNG:** Lưu `podman-compose ps` (các container `Up`) tại **`docs/evidence/q3/q3-01-podman-compose-up.png`**.
+
+### 3.3. Tạo cụm `kind` cách ly hoàn toàn (`~/.kube/lab02-config`)
+```bash
+# Kiểm tra timestamp ~/.kube/config trước khi tạo (cụm 3-node sẵn có)
 ls -l ~/.kube/config
 
-# Tạo cụm kind trên Podman và xuất kubeconfig RIÊNG ra ~/.kube/lab02-config
 KIND_EXPERIMENTAL_PROVIDER=podman kind create cluster \
   --name nt548-lab2 \
   --config /home/helios/main/projects/nt548-lab2/infra-local/kind-config.yaml \
   --kubeconfig ~/.kube/lab02-config
 
-# Xác nhận ~/.kube/config mặc định KHÔNG hề bị đụng chạm
+# Xác nhận ~/.kube/config gốc KHÔNG đổi và kiểm tra cụm kind mới
 ls -l ~/.kube/config
-
-# Xác minh cụm kind mới bằng file kubeconfig riêng
-kubectl --kubeconfig ~/.kube/lab02-config cluster-info
 kubectl --kubeconfig ~/.kube/lab02-config get nodes
 ```
+> Dùng `export KUBECONFIG=~/.kube/lab02-config` cục bộ cho riêng tab terminal làm Lab 02 (`kubectl config current-context` phải là `kind-nt548-lab2`).
+>
+> 📸 **CHỤP MINH CHỨNG:** Lưu terminal `get nodes` (`Ready`) & `ls -l ~/.kube/config` tại **`docs/evidence/q3/q3-02-kind-isolated-nodes.png`**.
 
-> **Quy tắc sử dụng `kubectl` cho Lab 02:** Trong terminal làm Lab 02, chỉ đặt biến môi trường cục bộ cho riêng tab đó:
-> ```bash
-> export KUBECONFIG=~/.kube/lab02-config
-> kubectl config current-context   # Phải hiện: kind-nt548-lab2
-> ```
-
-### 3.3. Khởi động Jenkins & SonarQube bằng Podman Compose (`:Z`)
-```bash
-cd /home/helios/main/projects/nt548-lab2/infra-local
-
-# Tạo trước các thư mục dữ liệu local (đã nằm trong .gitignore)
-mkdir -p jenkins_home sonarqube_data sonarqube_logs sonarqube_extensions postgres_data
-
-# Khởi chạy stack (mọi volume trong podman-compose.yml phải có :Z)
-podman-compose up -d
-podman-compose ps
-```
-- **Jenkins UI:** `http://localhost:8080` (lấy mật khẩu lần đầu bằng `podman exec <jenkins-container> cat /var/jenkins_home/secrets/initialAdminPassword`).
-- **SonarQube UI:** `http://localhost:9000` (mặc định `admin` / `admin`, đổi mật khẩu và tạo Project Token).
-
-### 3.4. Cấu hình Credentials trong Jenkins & Chạy Pipeline
-Vào **Manage Jenkins → Credentials → System → Global credentials** và tạo:
+### 3.4. Cấu hình Credentials Jenkins & Chạy Pipeline 5 Stage
+Trong **Manage Jenkins → Credentials → Global**, tạo 3 credentials:
 1. `dockerhub-creds` *(Username with password)*: Docker Hub username + Access Token.
-2. `sonarqube-token` *(Secret text)*: Token sinh từ SonarQube UI.
-3. `lab02-kubeconfig` *(Secret file)*: Upload bản kubeconfig của cụm `kind` (`~/.kube/lab02-config`, lưu ý chỉnh `server:` sang địa chỉ container network hoặc `host.containers.internal` để container Jenkins gọi được API server của `kind`).
+2. `sonarqube-token` *(Secret text)*: Token từ SonarQube UI.
+3. `lab02-kubeconfig` *(Secret file)*: Upload `~/.kube/lab02-config` (chỉnh `server:` sang địa chỉ container network hoặc `host.containers.internal` để Jenkins gọi được API server của `kind`).
 
-Tạo Jenkins Pipeline trỏ tới `microservices/Jenkinsfile` và chạy kiểm chứng đủ 5 stage:
-1. **Checkout:** Pull mã nguồn từ GitHub `nt548-lab2`.
-2. **Unit Test & SonarQube:** Chạy unit tests (`pytest` / `npm test`) + `sonar-scanner` + kiểm tra **Quality Gate**.
-3. **Build Container Image:** Build OCI images cho các microservices (dùng Buildah / Podman socket / Kaniko tương thích Fedora SELinux).
-4. **Security Scan (Trivy):** Quét lỗ hổng `HIGH,CRITICAL` trên từng image vừa build (`trivy image ...`), xuất báo cáo.
-5. **Push Docker Hub & Deploy `kind`:** Push tag image lên Docker Hub → `kubectl --kubeconfig "$KUBECONFIG_FILE" apply -f microservices/k8s/` → `kubectl rollout status` → smoke test HTTP endpoint của các microservices.
+Chạy Pipeline `microservices/Jenkinsfile` qua 5 stage (**Checkout → Unit Test & SonarQube → Build OCI Image → Trivy Scan → Push Docker Hub & Deploy `kind`**):
+- 📸 **CHỤP MINH CHỨNG (5 ảnh):**
+  - Jenkins Stage View xanh đủ 5 stage → **`docs/evidence/q3/q3-03-jenkins-stage-view.png`**
+  - SonarQube Dashboard **Quality Gate: Passed** → **`docs/evidence/q3/q3-04-sonarqube-quality-gate.png`**
+  - Báo cáo quét lỗ hổng Trivy (`HIGH,CRITICAL`) → **`docs/evidence/q3/q3-05-trivy-scan-report.png`**
+  - Docker Hub hiển thị tag image đã push → **`docs/evidence/q3/q3-06-dockerhub-images.png`**
+  - `kubectl --kubeconfig ~/.kube/lab02-config get pods,svc` + `curl` `/health` OK → **`docs/evidence/q3/q3-07-k8s-pods-curl-ok.png`**
 
-### 3.5. Dừng & Dọn dẹp môi trường Local sau khi demo xong
+### 3.5. Dọn dẹp môi trường Local sau khi demo xong
 ```bash
-# Dừng Jenkins & SonarQube
 cd /home/helios/main/projects/nt548-lab2/infra-local
 podman-compose down
-
-# Xóa cụm kind riêng của Lab 02 (chỉ xóa cluster nt548-lab2 và file lab02-config)
-KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster \
-  --name nt548-lab2 \
-  --kubeconfig ~/.kube/lab02-config
+KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster --name nt548-lab2 --kubeconfig ~/.kube/lab02-config
 rm -f ~/.kube/lab02-config
 ```
 
+### Nội dung cần đưa vào Báo cáo Word (Câu 3)
+1. **Kiến trúc & Cách ly môi trường:** Sơ đồ Câu 3; giải thích kiến trúc app microservices (`Dockerfile` multi-stage non-root), cấu hình SELinux `:Z` trên Fedora, và cách cô lập `--kubeconfig ~/.kube/lab02-config` khỏi cụm 3-node sẵn có.
+2. **Chất lượng & Bảo mật (DevSecOps):** Unit test + coverage, SonarQube Quality Gate, và kết quả quét image bằng Trivy.
+3. **Minh chứng thực thi:** Chèn đủ 7 ảnh `q3-01` → `q3-07`.
+
 ---
 
-## SOP 4 — Hướng Dẫn Cho 3 Thành Viên Hỗ Trợ (Minh Chứng & Git Tối Giản)
+## Phần 4 — Phối Hợp Nhóm & Checklist 18 Ảnh Minh Chứng
 
 ### 4.1. Checklist ảnh minh chứng (`docs/evidence/`)
-- **Câu 1 (`docs/evidence/q1/`):** `q1-01-s3-state.png`, `q1-02-gh-secrets.png`, `q1-03-checkov-pass.png`, `q1-04-gha-apply-green.png`, `q1-05-aws-resources.png`, `q1-06-gha-destroy-green.png`
-- **Câu 2 (`docs/evidence/q2/`):** `q2-01-codecommit-repo.png`, `q2-02-codebuild-cfnlint-taskcat.png`, `q2-03-codepipeline-green.png`, `q2-04-cfn-nested-deployed.png`, `q2-05-cleanup.png`
-- **Câu 3 (`docs/evidence/q3/`):** `q3-01-podman-compose-up.png`, `q3-02-kind-isolated-nodes.png`, `q3-03-jenkins-stage-view.png`, `q3-04-sonarqube-quality-gate.png`, `q3-05-trivy-scan-report.png`, `q3-06-dockerhub-images.png`, `q3-07-k8s-pods-curl-ok.png`
+- **Câu 1 (`docs/evidence/q1/` — 6 ảnh):** `q1-01-s3-state.png`, `q1-02-gh-secrets.png`, `q1-03-checkov-pass.png`, `q1-04-gha-apply-green.png`, `q1-05-aws-resources.png`, `q1-06-gha-destroy-green.png`
+- **Câu 2 (`docs/evidence/q2/` — 5 ảnh + 1 log):** `q2-01-aws-iam-codebuild-limit.png` *(kèm `sop0-aws-permissions.txt`)*, `q2-02-codecommit-repo.png`, `q2-03-cfnlint-taskcat-package.png`, `q2-04-cfn-nested-deployed.png`, `q2-05-cleanup.png`
+- **Câu 3 (`docs/evidence/q3/` — 7 ảnh):** `q3-01-podman-compose-up.png`, `q3-02-kind-isolated-nodes.png`, `q3-03-jenkins-stage-view.png`, `q3-04-sonarqube-quality-gate.png`, `q3-05-trivy-scan-report.png`, `q3-06-dockerhub-images.png`, `q3-07-k8s-pods-curl-ok.png`
 
-### 4.2. Phân vùng thư mục không xung đột
+### 4.2. Phân chia thư mục cho 4 thành viên (tránh xung đột Git)
 - **TV1 — Ngô Tiến Sỹ (`23521367`, Tech Lead):** `.github/`, `terraform/`, `cloudformation/`, `infra-local/`, `microservices/Jenkinsfile`, `microservices/k8s/`
-- **TV2 — Trần Hồng Phúc (`23521222`, App Dev & Test Support):** `microservices/service-*` (source code app mẫu, unit test, `Dockerfile`) & `docs/evidence/test-logs/`
+- **TV2 — Trần Hồng Phúc (`23521222`, App Dev & Test Support):** `microservices/service-*` (code, unit test, `Dockerfile`) & `docs/evidence/test-logs/`
 - **TV3 — Điền Quốc Huy (`23520600`, QA & Evidence):** `docs/evidence/`
-- **TV4 — Đặng Thế Long (`22520804`, Diagrams, Report & Docs):** `docs/diagrams/`, `docs/report/`, cập nhật tiến độ `WBS.md`
+- **TV4 — Đặng Thế Long (`22520804`, Diagrams, Report & Docs):** `diagrams/`, `docs/report/`, cập nhật `WBS.md`
 
-### 4.3. Cheatsheet Git 5 Lệnh Tối Giản (Cho Phúc, Huy, Long)
+### 4.3. Cheatsheet Git 5 lệnh (cho Phúc, Huy, Long)
 ```bash
 git pull --rebase origin main
 git status
 git add <thu-muc-cua-ban>/
-git commit -m "docs(q3): add jenkins and sonarqube screenshots"
+git commit -m "docs(q3): add screenshots"
 git push origin main
 ```
 
 ---
 
-## SOP 5 — Checklist Kiểm Toán AWS Cuối Phiên (Chống Cháy 50 USD)
+## Phần 5 — Kiểm Toán Tài Nguyên AWS Cuối Phiên (Chống Hao 50 USD)
 
 Chạy cuối mỗi phiên làm Câu 1 hoặc Câu 2 — đặc biệt bắt buộc sau khi chạy **Taskcat**:
 ```bash
