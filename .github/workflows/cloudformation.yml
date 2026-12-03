@@ -1,0 +1,233 @@
+name: CloudFormation CI/CD (Hybrid Pipeline)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "cloudformation/**"
+      - ".github/workflows/cloudformation.yml"
+  push:
+    branches: [main]
+    paths:
+      - "cloudformation/**"
+      - ".github/workflows/cloudformation.yml"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "CloudFormation action to execute"
+        required: true
+        default: "test"
+        type: choice
+        options:
+          - test
+          - apply
+          - destroy
+      run_taskcat:
+        description: "Also run Taskcat when action=apply (always runs on PR and action=test)"
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: cfn-aws-us-east-1
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync-lint-test-package:
+    name: Sync CodeCommit, Lint, Package & Taskcat
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure AWS Credentials (Learner Lab STS)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Validate CFN_PACKAGE_BUCKET Secret
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.action == 'destroy') }}
+        run: |
+          if [ -z "${{ secrets.CFN_PACKAGE_BUCKET }}" ]; then
+            echo "::error::Missing required GitHub Secret: CFN_PACKAGE_BUCKET"
+            exit 1
+          fi
+
+      - name: Setup Python & CloudFormation Tools
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install cfn-lint, taskcat & git-remote-codecommit
+        run: pip install --no-cache-dir cfn-lint taskcat git-remote-codecommit
+
+      - name: Stage 1a — Verify AWS CodeCommit Repository (PR)
+        if: github.event_name == 'pull_request'
+        run: |
+          aws codecommit get-repository --repository-name nt548-lab2-cfn --region us-east-1 \
+            --query 'repositoryMetadata.{Name:repositoryName,Id:repositoryId,Arn:Arn}' --output table
+
+      - name: Stage 1b — Sync CloudFormation Source to AWS CodeCommit
+        if: >-
+          github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && inputs.action != 'destroy')
+        run: |
+          set -euo pipefail
+          aws codecommit get-repository --repository-name nt548-lab2-cfn --region us-east-1 >/dev/null 2>&1 || \
+            aws codecommit create-repository \
+              --repository-name nt548-lab2-cfn \
+              --repository-description "NT548 Lab 02 CloudFormation Nested Stacks" \
+              --region us-east-1
+          git push "codecommit::us-east-1://nt548-lab2-cfn" HEAD:refs/heads/main
+
+      - name: Stage 2a — Run cfn-lint & CloudFormation validate-template
+        run: |
+          set -euo pipefail
+          (cd cloudformation && cfn-lint main.yaml templates/*.yaml)
+          aws cloudformation validate-template --template-body file://cloudformation/main.yaml --region us-east-1
+
+      - name: Stage 2b — Package Nested Stacks to S3
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.action == 'destroy') }}
+        run: |
+          set -euo pipefail
+          aws cloudformation package \
+            --template-file cloudformation/main.yaml \
+            --s3-bucket "${{ secrets.CFN_PACKAGE_BUCKET }}" \
+            --s3-prefix "packages" \
+            --output-template-file cloudformation/packaged-template.yaml \
+            --region us-east-1
+
+      - name: Upload Packaged Template Artifact
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.action == 'destroy') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-cfn-template
+          path: cloudformation/packaged-template.yaml
+          retention-days: 7
+
+      - name: Stage 2c — Run Taskcat Test (PR / test / optional apply)
+        if: >-
+          github.event_name == 'pull_request' ||
+          (github.event_name == 'workflow_dispatch' && (inputs.action == 'test' || (inputs.action == 'apply' && inputs.run_taskcat)))
+        run: |
+          set -euo pipefail
+          cd cloudformation
+          taskcat test run
+
+      - name: Orphan Taskcat Stack Safety Cleanup
+        if: always()
+        run: |
+          set -euo pipefail
+          ORPHANS=$(aws cloudformation list-stacks --region us-east-1 \
+            --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE ROLLBACK_COMPLETE CREATE_IN_PROGRESS DELETE_FAILED \
+            --query 'StackSummaries[?starts_with(StackName, `tCaT-`) && ParentId == `null`].StackName' \
+            --output text)
+          if [ -n "${ORPHANS}" ]; then
+            echo "::warning::Found orphan Taskcat stacks: ${ORPHANS}. Deleting..."
+            for s in ${ORPHANS}; do
+              aws cloudformation delete-stack --stack-name "${s}" --region us-east-1
+              aws cloudformation wait stack-delete-complete --stack-name "${s}" --region us-east-1 || true
+            done
+          else
+            echo "[PASS] No orphan tCaT-* stacks found."
+          fi
+
+  cfn-deploy-cleanup:
+    name: CloudFormation Deploy & SOP 5 Cleanup
+    needs: sync-lint-test-package
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.action == 'apply' || inputs.action == 'destroy'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (Learner Lab STS)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Validate Required Secrets
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.action == 'destroy') }}
+        run: |
+          if [ -z "${{ secrets.CFN_PACKAGE_BUCKET }}" ] || [ -z "${{ secrets.MY_IP_CIDR }}" ] || [ -z "${{ secrets.EC2_KEY_NAME }}" ]; then
+            echo "::error::Missing one or more required Secrets (CFN_PACKAGE_BUCKET, MY_IP_CIDR, EC2_KEY_NAME)"
+            exit 1
+          fi
+
+      - name: Download Packaged Template Artifact
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.action == 'destroy') }}
+        uses: actions/download-artifact@v4
+        with:
+          name: packaged-cfn-template
+          path: cloudformation
+
+      - name: Stage 3a — CloudFormation Deploy Nested Stacks
+        if: >-
+          github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && inputs.action == 'apply')
+        run: |
+          set -euo pipefail
+          STACK_NAME="nt548-lab2-cfn-prod"
+          aws cloudformation deploy \
+            --stack-name "${STACK_NAME}" \
+            --template-file cloudformation/packaged-template.yaml \
+            --capabilities CAPABILITY_AUTO_EXPAND \
+            --no-fail-on-empty-changeset \
+            --parameter-overrides \
+              ProjectName=nt548-lab2 \
+              MyIpCidr="${{ secrets.MY_IP_CIDR }}" \
+              KeyName="${{ secrets.EC2_KEY_NAME }}" \
+            --region us-east-1
+          aws cloudformation describe-stacks \
+            --stack-name "${STACK_NAME}" \
+            --region us-east-1 \
+            --query 'Stacks[0].Outputs[].{Key:OutputKey,Value:OutputValue}' \
+            --output table
+
+      - name: Stage 3b — Delete CloudFormation Stack
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
+        run: |
+          set -euo pipefail
+          STACK_NAME="nt548-lab2-cfn-prod"
+          if aws cloudformation describe-stacks --stack-name "${STACK_NAME}" --region us-east-1 >/dev/null 2>&1; then
+            aws cloudformation delete-stack --stack-name "${STACK_NAME}" --region us-east-1
+            aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}" --region us-east-1
+          else
+            echo "Stack ${STACK_NAME} does not exist."
+          fi
+
+      - name: AWS Cleanup Audit (SOP 5)
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
+        run: |
+          set -euo pipefail
+          EC2_COUNT=$(aws ec2 describe-instances --region us-east-1 \
+            --filters "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+            --query 'length(Reservations[].Instances[])' --output text)
+          NAT_COUNT=$(aws ec2 describe-nat-gateways --region us-east-1 \
+            --filter "Name=state,Values=pending,available" \
+            --query 'length(NatGateways)' --output text)
+          EIP_COUNT=$(aws ec2 describe-addresses --region us-east-1 \
+            --query 'length(Addresses)' --output text)
+          STACK_COUNT=$(aws cloudformation list-stacks --region us-east-1 \
+            --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE ROLLBACK_COMPLETE CREATE_IN_PROGRESS DELETE_FAILED \
+            --query 'length(StackSummaries[?(starts_with(StackName, `nt548-`) || starts_with(StackName, `tCaT-`)) && ParentId == `null`])' \
+            --output text)
+          echo "Cleanup Audit (us-east-1) -> EC2=${EC2_COUNT}, NAT=${NAT_COUNT}, EIP=${EIP_COUNT}, Stack=${STACK_COUNT}"
+          if [ "${EC2_COUNT}" -ne 0 ] || [ "${NAT_COUNT}" -ne 0 ] || [ "${EIP_COUNT}" -ne 0 ] || [ "${STACK_COUNT}" -ne 0 ]; then
+            echo "::error::AWS resources or CloudFormation stacks still remain after destroy!"
+            exit 1
+          fi
+          echo "[PASS] 0 EC2, 0 NAT GW, 0 EIP, 0 Active Stacks remaining."

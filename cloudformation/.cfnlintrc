@@ -1,0 +1,11 @@
+# ==============================================================================
+# cfn-lint Configuration — NT548 Lab 02
+# ==============================================================================
+regions:
+  - us-east-1
+
+# Bo qua W3002 ("This code may only work with `package` cli") vi main.yaml
+# co chu dich dung TemplateURL tuong doi (templates/*.yaml) de dong goi bang
+# `aws cloudformation package` trong pipeline CI/CD.
+ignore_checks:
+  - W3002

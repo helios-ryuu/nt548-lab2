@@ -1,0 +1,70 @@
+================================================================================
+NT548 Lab 02 — SOP 0.1: AWS Academy Learner Lab Permission Verification
+Initial Check : 2026-11-26
+Final Re-test : 2026-11-30 (Fresh 4h Learner Lab Session)
+Account ID    : 883920785893
+Region        : us-east-1
+IAM Role      : arn:aws:iam::883920785893:role/LabRole
+Caller ARN    : arn:aws:sts::883920785893:assumed-role/voclabs/user5717422=23521367@gm.uit.edu.vn
+================================================================================
+
+1. VERIFIED COMMAND RESULTS (RE-TESTED 2026-11-30)
+--------------------------------------------------------------------------------
+[PASS] aws sts get-caller-identity
+  -> UserId : AROA43TOI2HS5UTAZHHEA:user5717422=23521367@gm.uit.edu.vn
+  -> Account: 883920785893
+  -> Arn    : arn:aws:sts::883920785893:assumed-role/voclabs/user5717422=23521367@gm.uit.edu.vn
+
+[PASS] aws iam get-role --role-name LabRole --query 'Role.AssumeRolePolicyDocument.Statement[].Principal.Service'
+  -> Filtered CI/CD & IaC services trusted by LabRole:
+       cloudformation.amazonaws.com
+       codecommit.amazonaws.com
+       codedeploy.amazonaws.com
+       codewhisperer.amazonaws.com
+  -> ABSENT from LabRole Trust Policy:
+       codebuild.amazonaws.com
+       codepipeline.amazonaws.com
+
+[DENIED] aws iam create-role --role-name nt548-test-codepipeline-role ...
+  -> An error occurred (AccessDenied) when calling the CreateRole operation:
+     User: arn:aws:sts::883920785893:assumed-role/voclabs/user5717422=23521367@gm.uit.edu.vn
+     is not authorized to perform: iam:CreateRole on resource:
+     arn:aws:iam::883920785893:role/nt548-test-codepipeline-role because no
+     identity-based policy allows the iam:CreateRole action.
+
+[DENIED] aws codebuild list-projects --region us-east-1
+  -> An error occurred (AccessDeniedException) when calling the ListProjects operation:
+     User: arn:aws:sts::883920785893:assumed-role/voclabs/user5717422=23521367@gm.uit.edu.vn
+     is not authorized to perform: codebuild:ListProjects because no
+     identity-based policy allows the codebuild:ListProjects action.
+
+[BLOCKED AT ASSUMEROLE] aws codepipeline create-pipeline --region us-east-1 ...
+  -> aws codepipeline list-pipelines returned {"pipelines": []}.
+  -> HOWEVER, creating a real CodePipeline with roleArn=LabRole failed with:
+     An error occurred (InvalidStructureException) when calling the CreatePipeline
+     operation: CodePipeline is not authorized to perform AssumeRole on role
+     arn:aws:iam::883920785893:role/LabRole
+
+[PASS] aws codecommit list-repositories --region us-east-1
+  -> Repository Name : nt548-lab2-cfn
+  -> Repository ID   : 176662e2-0509-4c8a-8e74-0f0365cdd331
+  -> Arn             : arn:aws:codecommit:us-east-1:883920785893:nt548-lab2-cfn
+  -> cloneUrlHttp    : https://git-codecommit.us-east-1.amazonaws.com/v1/repos/nt548-lab2-cfn
+
+2. LOCKED ARCHITECTURAL DECISION FOR QUESTION 2 (CÂU 2 — 3 POINTS)
+--------------------------------------------------------------------------------
+Hybrid Strategy (Real AWS CodeCommit + Standard buildspec.yml + GitHub Actions CI/CD):
+1. Push CloudFormation Nested Stacks & buildspec.yml to real AWS CodeCommit repo
+   `nt548-lab2-cfn` via `git-remote-codecommit`.
+2. Maintain a production-grade `cloudformation/buildspec.yml` (`cfn-lint` ->
+   `aws cloudformation package` -> `taskcat` [us-east-1]) for AWS CodeBuild parity.
+3. Execute the automated CI/CD workflow in `.github/workflows/cloudformation.yml`:
+   - Job 1 (`sync-lint-test-package`): Sync source to AWS CodeCommit `nt548-lab2-cfn`
+     -> `cfn-lint` -> `aws cloudformation package` (uploads nested templates to S3)
+     -> `taskcat test run` (`us-east-1`, auto-deletes `tCaT-*` test stacks).
+   - Job 2 (`cfn-deploy-cleanup`): `aws cloudformation deploy` (`CAPABILITY_AUTO_EXPAND`)
+     deploying Root Stack `nt548-lab2-cfn-prod` + nested stacks (`VpcStack`,
+     `SecurityGroupStack`, `Ec2Stack`), and manual `workflow_dispatch` (`action=destroy`)
+     deleting stacks + running SOP 5 audit (0 EC2 / 0 NAT GW / 0 EIP / 0 tCaT-*).
+4. Attach this verification log and terminal/console screenshots (`q2-01-aws-iam-codebuild-limit.png`)
+   to the Lab 02 Word report under "Khó khăn & Đề xuất / Giải pháp".

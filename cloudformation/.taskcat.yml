@@ -1,0 +1,22 @@
+# ==============================================================================
+# Taskcat Configuration — NT548 Lab 02
+# QUAN TRONG: Khoa cung 1 region duy nhat (us-east-1) de bao ve ngan sach 50 USD
+# va tuong thich voi gioi han region cua AWS Academy Learner Lab.
+# Chay sau khi `aws cloudformation package` tao ra packaged-template.yaml.
+# ==============================================================================
+project:
+  name: nt548-lab2-cfn
+  regions:
+    - us-east-1
+  shorten_stack_name: true
+
+tests:
+  default:
+    template: packaged-template.yaml
+    regions:
+      - us-east-1
+    parameters:
+      ProjectName: nt548-lab2-tcat
+      MyIpCidr: 203.0.113.10/32
+      KeyName: vockey
+      InstanceType: t3.micro
