@@ -1,6 +1,6 @@
 # Sổ Tay Thực Hành & Báo Cáo — NT548 Lab 02
 
-Hướng dẫn từng bước để thực hành an toàn cả 3 câu của Lab 02, chụp đủ **23 ảnh minh chứng** và tổng hợp nội dung vào **Báo cáo Word**.
+Hướng dẫn từng bước để thực hành an toàn cả 3 câu của Lab 02, chụp đủ **24 ảnh minh chứng** và tổng hợp nội dung vào **Báo cáo Word**.
 
 > **2 Nguyên tắc an toàn bắt buộc:**
 > 1. **Bảo vệ ngân sách 50 USD trên AWS:** Làm **cuốn chiếu từng câu** (chạy xong Câu 1 → `destroy` sạch rồi mới làm Câu 2). Trước khi tắt phiên Learner Lab 4h, luôn kiểm tra lại bằng [Phần 5](#phần-5--kiểm-toán-tài-nguyên-aws-cuối-phiên-chống-hao-50-usd).
@@ -131,16 +131,17 @@ git push -u origin feat/q2-cfn-cicd
 ```
 - Lên GitHub tạo **Pull Request** từ `feat/q2-cfn-cicd` → `main`.
 - Workflow **`CloudFormation CI/CD (Hybrid Pipeline)`** sẽ chạy `cfn-lint` → `aws cloudformation package` (upload template con lên S3) → **`taskcat test run`** (khóa cứng `us-east-1`, tạo thử stack `tCaT-*` rồi tự xóa; có bước dự phòng tự xóa nếu `tCaT-*` bị treo).
-- 📸 **CHỤP MINH CHỨNG:** Lưu log GitHub Actions chạy xanh `cfn-lint` + `package` + `taskcat` tại **`docs/evidence/q2/q2-03-cfnlint-taskcat-package.png`**.
+- 📸 **CHỤP MINH CHỨNG:** Lưu log GitHub Actions chạy xanh `cfn-lint` + `package` + `taskcat` tại **`docs/evidence/q2/q2-02-pr-cfnlint-taskcat-package.png`**.
 
 ### Bước 2 — Merge PR vào `main` để đồng bộ CodeCommit & Deploy Nested Stacks
 - Nhấn **Merge pull request** → workflow tự động đẩy mã nguồn lên **AWS CodeCommit (`nt548-lab2-cfn`)**, đóng gói lại và chạy `aws cloudformation deploy` tạo Root Stack `nt548-lab2-cfn-prod` (`VpcStack`, `SecurityGroupStack`, `Ec2Stack`).
-- 📸 **CHỤP MINH CHỨNG:**
-  - AWS CodeCommit Console hiển thị repo `nt548-lab2-cfn` đã có code → **`docs/evidence/q2/q2-02-codecommit-repo.png`**
-  - AWS CloudFormation Console hiển thị Root Stack + 3 Nested Stacks `CREATE_COMPLETE` → **`docs/evidence/q2/q2-04-cfn-nested-deployed.png`**
+- 📸 **CHỤP MINH CHỨNG (3 ảnh — 1 ảnh GitHub Actions + 2 ảnh trên AWS Console):**
+  - Log GitHub Actions Deploy xanh + bảng Outputs (`Successfully created/updated stack - nt548-lab2-cfn-prod`) → **`docs/evidence/q2/q2-03-gha-cfn-deploy-green.png`**
+  - AWS CodeCommit Console hiển thị repo `nt548-lab2-cfn` đã có code → **`docs/evidence/q2/q2-04a-codecommit-repo.png`**
+  - AWS CloudFormation Console hiển thị Root Stack + 3 Nested Stacks `CREATE_COMPLETE` → **`docs/evidence/q2/q2-04b-cfn-nested-deployed.png`**
 
 ### Bước 3 — Hủy Stack & Kiểm toán cuối phiên (`destroy`)
-- Vào tab **Actions** → chọn **`CloudFormation CI/CD (Hybrid Pipeline)`** → **Run workflow** (nhánh `main`) → chọn **`action = destroy`**.
+- Vào tab **Actions** → chọn **`CloudFormation CI/CD (Hybrid Pipeline)`** → **Run workflow** (nhánh `main`) → chọn **`action = destroy`**, **không tick** ô `Also run Taskcat when action=apply` *(để mặc định bỏ chọn; tùy chọn này chỉ có tác dụng khi chạy `action = apply`)* → bấm **Run workflow**.
 - Workflow xóa stack `nt548-lab2-cfn-prod`, dọn sạch mọi `tCaT-*` (nếu có) và chạy kiểm toán **SOP 5**.
 - 📸 **CHỤP MINH CHỨNG:** Lưu log Destroy + Cleanup Audit xanh tại **`docs/evidence/q2/q2-05-cleanup.png`**.
 - Kéo `main` mới nhất về máy (`git checkout main && git pull origin main`) và chạy lại [Phần 5](#phần-5--kiểm-toán-tài-nguyên-aws-cuối-phiên-chống-hao-50-usd) trước khi kết thúc phiên AWS.
@@ -148,7 +149,7 @@ git push -u origin feat/q2-cfn-cicd
 ### Nội dung cần đưa vào Báo cáo Word (Câu 2)
 1. **Kiến trúc & Nâng cấp từ Lab 01:** Chèn sơ đồ [2-architecture-4x.png](./diagrams/2-architecture-4x.png); giải thích việc chuyển `TemplateURL` sang đường dẫn tương đối (`templates/*.yaml`) để dùng `aws cloudformation package` và bỏ `GroupName` / `LaunchTemplateName` cố định để tránh trùng tên khi Taskcat chạy test.
 2. **Giải trình giới hạn Learner Lab (mục Khó khăn & Giải pháp):** Đưa ảnh `q2-01-aws-iam-codebuild-limit.png` + log `docs/evidence/q2/sop0-aws-permissions.txt` chứng minh CodeBuild & CodePipeline bị chặn quyền IAM, kèm thiết kế chuẩn `cloudformation/buildspec.yml` và mô hình Hybrid dùng CodeCommit thật + GitHub Actions.
-3. **Minh chứng thực thi:** Chèn đủ 5 ảnh `q2-01` → `q2-05`.
+3. **Minh chứng thực thi:** Chèn đủ 6 ảnh `q2-01` → `q2-05` (gồm `q2-04a/b`).
 
 ---
 
@@ -220,11 +221,11 @@ rm -f ~/.kube/lab02-config
 
 ---
 
-## Phần 4 — Phối Hợp Nhóm & Checklist 23 Ảnh Minh Chứng
+## Phần 4 — Phối Hợp Nhóm & Checklist 24 Ảnh Minh Chứng
 
 ### 4.1. Checklist ảnh minh chứng (`docs/evidence/`)
 - **Câu 1 (`docs/evidence/q1/` — 11 ảnh):** `q1-01-s3-state.png`, `q1-02-gh-secrets.png`, `q1-03a-pr-summary.png`, `q1-03b-checkov-pass.png`, `q1-03c-terraform-plan.png`, `q1-04-gha-apply-green.png`, `q1-05a-vpc-resource-map.png`, `q1-05b-ec2-instances.png`, `q1-05c-s3-tfstate.png`, `q1-06a-gha-dispatch-destroy.png`, `q1-06b-gha-destroy-green.png`
-- **Câu 2 (`docs/evidence/q2/` — 5 ảnh + 1 log):** `q2-01-aws-iam-codebuild-limit.png` *(kèm `sop0-aws-permissions.txt`)*, `q2-02-codecommit-repo.png`, `q2-03-cfnlint-taskcat-package.png`, `q2-04-cfn-nested-deployed.png`, `q2-05-cleanup.png`
+- **Câu 2 (`docs/evidence/q2/` — 6 ảnh + 1 log):** `q2-01-aws-iam-codebuild-limit.png` *(kèm `sop0-aws-permissions.txt`)*, `q2-02-pr-cfnlint-taskcat-package.png`, `q2-03-gha-cfn-deploy-green.png`, `q2-04a-codecommit-repo.png`, `q2-04b-cfn-nested-deployed.png`, `q2-05-cleanup.png`
 - **Câu 3 (`docs/evidence/q3/` — 7 ảnh):** `q3-01-podman-compose-up.png`, `q3-02-kind-isolated-nodes.png`, `q3-03-jenkins-stage-view.png`, `q3-04-sonarqube-quality-gate.png`, `q3-05-trivy-scan-report.png`, `q3-06-dockerhub-images.png`, `q3-07-k8s-pods-curl-ok.png`
 
 ### 4.2. Phân chia thư mục cho 4 thành viên (tránh xung đột Git)
