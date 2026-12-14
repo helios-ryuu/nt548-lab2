@@ -1,10 +1,10 @@
 # Sổ Tay Thực Hành & Báo Cáo — NT548 Lab 02
 
-Hướng dẫn từng bước để thực hành an toàn cả 3 câu của Lab 02, chụp đủ **24 ảnh minh chứng** và tổng hợp nội dung vào **Báo cáo Word**.
+Hướng dẫn từng bước để thực hành an toàn cả 3 câu của Lab 02, chụp đủ **23 ảnh minh chứng** và tổng hợp nội dung vào **Báo cáo Word**.
 
 > **2 Nguyên tắc an toàn bắt buộc:**
 > 1. **Bảo vệ ngân sách 50 USD trên AWS:** Làm **cuốn chiếu từng câu** (chạy xong Câu 1 → `destroy` sạch rồi mới làm Câu 2). Trước khi tắt phiên Learner Lab 4h, luôn kiểm tra lại bằng [Phần 5](#phần-5--kiểm-toán-tài-nguyên-aws-cuối-phiên-chống-hao-50-usd).
-> 2. **Bảo vệ máy Fedora (Câu 3):** Mọi volume Podman phải gắn nhãn **`:Z`** (SELinux), và cụm `kind` Lab 02 chỉ xuất kubeconfig ra **`~/.kube/lab02-config`** — **không chạm vào `~/.kube/config`** của cụm K8s 3-node sẵn có.
+> 2. **Bảo vệ máy Fedora (Câu 3):** Cụm `kind` Lab 02 chỉ xuất kubeconfig ra **`~/.kube/lab02-config`** — **không chạm vào `~/.kube/config`** của cụm K8s 3-node sẵn có.
 
 ---
 
@@ -153,83 +153,90 @@ git push -u origin feat/q2-cfn-cicd
 
 ---
 
-## Phần 3 — Câu 3: Microservices CI/CD trên Fedora Local (4 Điểm — \$0 AWS)
+## Phần 3 — Câu 3: Microservices CI/CD GitOps với GitHub Actions, SonarQube Cloud & Argo CD (4 Điểm — \$0 AWS)
 
-### 3.1. Chuẩn bị môi trường máy Fedora
+### 3.1. Cài `kind` & tạo cụm Kubernetes cách ly (`~/.kube/lab02-config`)
+- Hiện trạng trên máy đã có sẵn: `podman 5.8.9`, `kubectl v1.37.0`, `~/.kube/config` gốc an toàn.
+- Cài `kind v0.33.0` vào `~/.local/bin/kind` và khởi tạo cụm cách ly:
 ```bash
-sudo sysctl -w vm.max_map_count=262144
-sudo sysctl -w fs.file-max=131072
-systemctl --user enable --now podman.socket
-podman --version && podman-compose --version && kind version && kubectl version --client && trivy --version
-```
+curl -Lo ~/.local/bin/kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
+chmod +x ~/.local/bin/kind
 
-### 3.2. Khởi động Jenkins & SonarQube bằng Podman Compose (`:Z`)
-```bash
-cd /home/helios/main/projects/nt548-lab2/infra-local
-mkdir -p jenkins_home sonarqube_data sonarqube_logs sonarqube_extensions postgres_data
-podman-compose up -d
-podman-compose ps
-```
-- **Jenkins UI:** `http://localhost:8080` (lấy mật khẩu lần đầu: `podman exec <jenkins-container> cat /var/jenkins_home/secrets/initialAdminPassword`).
-- **SonarQube UI:** `http://localhost:9000` (mặc định `admin` / `admin`, đổi mật khẩu và tạo Token).
-- 📸 **CHỤP MINH CHỨNG:** Lưu `podman-compose ps` (các container `Up`) tại **`docs/evidence/q3/q3-01-podman-compose-up.png`**.
-
-### 3.3. Tạo cụm `kind` cách ly hoàn toàn (`~/.kube/lab02-config`)
-```bash
-# Kiểm tra timestamp ~/.kube/config trước khi tạo (cụm 3-node sẵn có)
 ls -l ~/.kube/config
-
 KIND_EXPERIMENTAL_PROVIDER=podman kind create cluster \
   --name nt548-lab2 \
   --config /home/helios/main/projects/nt548-lab2/infra-local/kind-config.yaml \
   --kubeconfig ~/.kube/lab02-config
 
-# Xác nhận ~/.kube/config gốc KHÔNG đổi và kiểm tra cụm kind mới
 ls -l ~/.kube/config
 kubectl --kubeconfig ~/.kube/lab02-config get nodes
 ```
-> Dùng `export KUBECONFIG=~/.kube/lab02-config` cục bộ cho riêng tab terminal làm Lab 02 (`kubectl config current-context` phải là `kind-nt548-lab2`).
->
-> 📸 **CHỤP MINH CHỨNG:** Lưu terminal `get nodes` (`Ready`) & `ls -l ~/.kube/config` tại **`docs/evidence/q3/q3-02-kind-isolated-nodes.png`**.
 
-### 3.4. Cấu hình Credentials Jenkins & Chạy Pipeline 5 Stage
-Trong **Manage Jenkins → Credentials → Global**, tạo 3 credentials:
-1. `dockerhub-creds` *(Username with password)*: Docker Hub username + Access Token.
-2. `sonarqube-token` *(Secret text)*: Token từ SonarQube UI.
-3. `lab02-kubeconfig` *(Secret file)*: Upload `~/.kube/lab02-config` (chỉnh `server:` sang địa chỉ container network hoặc `host.containers.internal` để Jenkins gọi được API server của `kind`).
+### 3.2. Cài Argo CD trên cụm `kind` & khai báo GitOps Application
+*(Nhớ commit & push `infra-local/`, `microservices/`, `.github/workflows/microservices.yml` lên nhánh `main` GitHub trước bước này.)*
+```bash
+kubectl --kubeconfig ~/.kube/lab02-config create namespace argocd
+kubectl --kubeconfig ~/.kube/lab02-config apply -n argocd --server-side --force-conflicts \
+  -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
 
-Chạy Pipeline `microservices/Jenkinsfile` qua 5 stage (**Checkout → Unit Test & SonarQube → Build OCI Image → Trivy Scan → Push Docker Hub & Deploy `kind`**):
+kubectl --kubeconfig ~/.kube/lab02-config wait --for=condition=Ready pods --all -n argocd --timeout=180s
+kubectl --kubeconfig ~/.kube/lab02-config apply -f /home/helios/main/projects/nt548-lab2/infra-local/argocd-app.yaml
+
+# Lấy mật khẩu đăng nhập Argo CD UI (user: admin)
+kubectl --kubeconfig ~/.kube/lab02-config -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d; echo
+```
+- Mở cổng Argo CD UI ở một tab terminal khác (`https://localhost:8443`, user `admin`):
+```bash
+kubectl --kubeconfig ~/.kube/lab02-config port-forward svc/argocd-server -n argocd 8443:443
+```
+- 📸 **CHỤP MINH CHỨNG:** Lưu terminal `get nodes` (`Ready`), `get pods -n argocd`, & `ls -l ~/.kube/config` không đổi tại **`docs/evidence/q3/q3-01-kind-argocd-ready.png`**.
+
+### 3.3. Cấu hình SonarQube Cloud & 3 GitHub Secrets
+1. Đăng nhập **SonarQube Cloud** (`https://sonarcloud.io`) bằng tài khoản GitHub → **Analyze new project** → chọn repo **`helios-ryuu/nt548-lab2`**.
+2. Trong Project Settings → **Administration → Analysis Method**, **tắt Automatic Analysis** *(vì repo dùng CI-based analysis trong GitHub Actions)*.
+3. Vào **My Account → Security → Generate Tokens** → tạo token và lưu vào GitHub Secrets:
+   - `SONAR_TOKEN`: Token từ SonarQube Cloud *(khớp `sonar.organization=helios-ryuu` & `sonar.projectKey=helios-ryuu_nt548-lab2` trong `microservices/sonar-project.properties`)*.
+   - `DOCKERHUB_USERNAME`: Docker Hub username *(chữ thường, ví dụ `heliosryuu`)*.
+   - `DOCKERHUB_TOKEN`: Docker Hub Access Token *(quyền Read & Write)*.
+
+### 3.4. Chạy Pipeline GitHub Actions & Kiểm chứng Argo CD tự đồng bộ
+1. Mở tab **Actions** trên GitHub → chọn **`Microservices CI/CD (SonarQube Cloud + GitOps)`** → **Run workflow** *(hoặc push thay đổi vào `microservices/service-a/` / `service-b/`)*.
+2. Workflow tự động chạy `pytest` (`coverage.xml`) → quét **SonarQube Cloud** (`sonar.qualitygate.wait=true`) → build & push Docker Hub → cập nhật tag image trong `microservices/k8s/manifests.yaml` (`[skip ci]`).
+3. Argo CD trên cụm `kind` tự phát hiện commit mới trên `main` và đồng bộ `service-a`, `service-b` sang trạng thái **`Synced` / `Healthy`**, sau đó kiểm tra endpoint thực tế:
+```bash
+kubectl --kubeconfig ~/.kube/lab02-config get pods,svc -n nt548-lab2 -o wide
+curl -s http://localhost:30080/health
+curl -s http://localhost:30080/api/summary
+```
 - 📸 **CHỤP MINH CHỨNG (5 ảnh):**
-  - Jenkins Stage View xanh đủ 5 stage → **`docs/evidence/q3/q3-03-jenkins-stage-view.png`**
-  - SonarQube Dashboard **Quality Gate: Passed** → **`docs/evidence/q3/q3-04-sonarqube-quality-gate.png`**
-  - Báo cáo quét lỗ hổng Trivy (`HIGH,CRITICAL`) → **`docs/evidence/q3/q3-05-trivy-scan-report.png`**
-  - Docker Hub hiển thị tag image đã push → **`docs/evidence/q3/q3-06-dockerhub-images.png`**
-  - `kubectl --kubeconfig ~/.kube/lab02-config get pods,svc` + `curl` `/health` OK → **`docs/evidence/q3/q3-07-k8s-pods-curl-ok.png`**
+  - GitHub Actions workflow **`Microservices CI/CD (SonarQube Cloud + GitOps)`** xanh cả 2 job → **`docs/evidence/q3/q3-02-gha-ci-green.png`**
+  - SonarQube Cloud Dashboard **Quality Gate: Passed** → **`docs/evidence/q3/q3-03-sonarqube-quality-gate.png`**
+  - Docker Hub hiển thị tag image `nt548-service-a` / `nt548-service-b` đã push → **`docs/evidence/q3/q3-04-dockerhub-images.png`**
+  - Argo CD UI hiển thị Application `nt548-lab2-microservices` trạng thái **Synced / Healthy** → **`docs/evidence/q3/q3-05-argocd-synced.png`**
+  - `kubectl --kubeconfig ~/.kube/lab02-config get pods,svc -n nt548-lab2` + `curl` `/health` & `/api/summary` OK → **`docs/evidence/q3/q3-06-k8s-pods-curl-ok.png`**
 
 ### 3.5. Dọn dẹp môi trường Local sau khi demo xong
 ```bash
-cd /home/helios/main/projects/nt548-lab2/infra-local
-podman-compose down
 KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster --name nt548-lab2 --kubeconfig ~/.kube/lab02-config
 rm -f ~/.kube/lab02-config
 ```
 
 ### Nội dung cần đưa vào Báo cáo Word (Câu 3)
-1. **Kiến trúc & Cách ly môi trường:** Sơ đồ Câu 3; giải thích kiến trúc app microservices (`Dockerfile` multi-stage non-root), cấu hình SELinux `:Z` trên Fedora, và cách cô lập `--kubeconfig ~/.kube/lab02-config` khỏi cụm 3-node sẵn có.
-2. **Chất lượng & Bảo mật (DevSecOps):** Unit test + coverage, SonarQube Quality Gate, và kết quả quét image bằng Trivy.
-3. **Minh chứng thực thi:** Chèn đủ 7 ảnh `q3-01` → `q3-07`.
+1. **Kiến trúc GitOps & Cách ly môi trường:** Giải thích mô hình tách CI (**GitHub Actions + SonarQube Cloud + Docker Hub**) khỏi CD (**Argo CD GitOps** trên cụm `kind`), kiến trúc 2 microservices (`service-a`, `service-b` giao tiếp qua ClusterIP DNS + NodePort `30080`), và cách cô lập `--kubeconfig ~/.kube/lab02-config` khỏi cụm 3-node sẵn có.
+2. **Chất lượng mã nguồn (CI/CD):** Unit test + coverage (`pytest-cov`) và SonarQube Cloud Quality Gate (`sonar.qualitygate.wait=true`).
+3. **Minh chứng thực thi:** Chèn đủ 6 ảnh `q3-01` → `q3-06`.
 
 ---
 
-## Phần 4 — Phối Hợp Nhóm & Checklist 24 Ảnh Minh Chứng
+## Phần 4 — Phối Hợp Nhóm & Checklist 23 Ảnh Minh Chứng
 
 ### 4.1. Checklist ảnh minh chứng (`docs/evidence/`)
 - **Câu 1 (`docs/evidence/q1/` — 11 ảnh):** `q1-01-s3-state.png`, `q1-02-gh-secrets.png`, `q1-03a-pr-summary.png`, `q1-03b-checkov-pass.png`, `q1-03c-terraform-plan.png`, `q1-04-gha-apply-green.png`, `q1-05a-vpc-resource-map.png`, `q1-05b-ec2-instances.png`, `q1-05c-s3-tfstate.png`, `q1-06a-gha-dispatch-destroy.png`, `q1-06b-gha-destroy-green.png`
 - **Câu 2 (`docs/evidence/q2/` — 6 ảnh + 1 log):** `q2-01-aws-iam-codebuild-limit.png` *(kèm `sop0-aws-permissions.txt`)*, `q2-02-pr-cfnlint-taskcat-package.png`, `q2-03-gha-cfn-deploy-green.png`, `q2-04a-codecommit-repo.png`, `q2-04b-cfn-nested-deployed.png`, `q2-05-cleanup.png`
-- **Câu 3 (`docs/evidence/q3/` — 7 ảnh):** `q3-01-podman-compose-up.png`, `q3-02-kind-isolated-nodes.png`, `q3-03-jenkins-stage-view.png`, `q3-04-sonarqube-quality-gate.png`, `q3-05-trivy-scan-report.png`, `q3-06-dockerhub-images.png`, `q3-07-k8s-pods-curl-ok.png`
+- **Câu 3 (`docs/evidence/q3/` — 6 ảnh):** `q3-01-kind-argocd-ready.png`, `q3-02-gha-ci-green.png`, `q3-03-sonarqube-quality-gate.png`, `q3-04-dockerhub-images.png`, `q3-05-argocd-synced.png`, `q3-06-k8s-pods-curl-ok.png`
 
 ### 4.2. Phân chia thư mục cho 4 thành viên (tránh xung đột Git)
-- **TV1 — Ngô Tiến Sỹ (`23521367`, Tech Lead):** `.github/`, `terraform/`, `cloudformation/`, `infra-local/`, `microservices/Jenkinsfile`, `microservices/k8s/`
+- **TV1 — Ngô Tiến Sỹ (`23521367`, Tech Lead):** `.github/`, `terraform/`, `cloudformation/`, `infra-local/`, `microservices/k8s/`
 - **TV2 — Trần Hồng Phúc (`23521222`, App Dev & Test Support):** `microservices/service-*` (code, unit test, `Dockerfile`) & `docs/evidence/test-logs/`
 - **TV3 — Điền Quốc Huy (`23520600`, QA & Evidence):** `docs/evidence/`
 - **TV4 — Đặng Thế Long (`22520804`, Diagrams, Report & Docs):** `diagrams/`, `docs/report/`, cập nhật `WBS.md`

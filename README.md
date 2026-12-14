@@ -3,7 +3,7 @@
 > **Môn học:** Công nghệ DevOps và Ứng dụng (`NT548`)  
 > **Khoa:** Mạng máy tính và Truyền thông — Trường Đại học Công nghệ Thông tin (UIT - ĐHQG-HCM)  
 > **Giảng viên hướng dẫn:** ThS. Lê Anh Tuấn  
-> **Hạ tầng thực hành:** AWS Academy Learner Lab (`us-east-1`, 50 USD) cho Câu 1 & Câu 2 | Fedora Local (Podman Compose + `kind`) cho Câu 3
+> **Hạ tầng thực hành:** AWS Academy Learner Lab (`us-east-1`, 50 USD) cho Câu 1 & Câu 2 | GitHub Actions + SonarQube Cloud + Argo CD trên Fedora Local (`kind`, \$0 AWS) cho Câu 3
 
 ---
 
@@ -11,7 +11,7 @@
 
 | STT | MSSV | Họ và Tên | Vai Trò | Phụ Trách Chính |
 | :-: | :---: | :--- | :--- | :--- |
-| 1 | `23521367` | **Ngô Tiến Sỹ** | **Tech Lead** | GitHub Actions + Checkov (Câu 1), CodeCommit/CodeBuild/CodePipeline (Câu 2), Jenkins + SonarQube + Trivy + Podman/`kind` (Câu 3) |
+| 1 | `23521367` | **Ngô Tiến Sỹ** | **Tech Lead** | GitHub Actions + Checkov (Câu 1), CodeCommit/CodeBuild/CodePipeline (Câu 2), GitHub Actions + SonarQube Cloud + Argo CD/`kind` (Câu 3) |
 | 2 | `23521222` | **Trần Hồng Phúc** | **App Dev & Test Support** | Phát triển app microservices mẫu (2–3 service nhẹ Python/Node.js + `/health` + unit test + `Dockerfile` non-root), hỗ trợ kiểm thử theo `RUNBOOK.md` |
 | 3 | `23520600` | **Điền Quốc Huy** | **QA & Evidence** | Kiểm thử hoạt động 3 pipeline CI/CD & dịch vụ trên `kind`, chụp & chuẩn hóa toàn bộ ảnh minh chứng vào `docs/evidence/` |
 | 4 | `22520804` | **Đặng Thế Long** | **Diagrams, Report & Docs** | Vẽ sơ đồ 3 pipeline CI/CD (Draw.io), chủ trì Báo cáo Word Lab 02 (3 câu), rà soát `README.md` và cập nhật `WBS.md` |
@@ -24,7 +24,7 @@
 | :-: | :--- | :--- | :-: |
 | **Câu 1** | Kế thừa hạ tầng Terraform từ Lab 01, tự động hóa CI/CD & quét tuân thủ bảo mật | Terraform (S3 Remote State), GitHub Actions, **Checkov** | **3.0** |
 | **Câu 2** | Kế thừa hạ tầng CloudFormation từ Lab 01, tự động hóa kiểm tra & triển khai trên AWS | AWS CodeCommit, AWS CodeBuild (**cfn-lint**, **Taskcat**, `package`), AWS CodePipeline | **3.0** |
-| **Câu 3** | Xây dựng pipeline CI/CD cho ứng dụng microservices (build, test, quét chất lượng & bảo mật, deploy) | **Jenkins**, **SonarQube**, **Trivy** (tùy chọn nâng cao), **Docker Hub**, **Podman Compose (`:Z`)**, **`kind` (`~/.kube/lab02-config`)** | **4.0** |
+| **Câu 3** | Xây dựng pipeline CI/CD cho ứng dụng microservices (test, quét chất lượng, build, push, deploy GitOps) | **GitHub Actions**, **SonarQube Cloud**, **Docker Hub**, **Argo CD**, **`kind` (`~/.kube/lab02-config`)** | **4.0** |
 
 ---
 
@@ -45,21 +45,21 @@ flowchart LR
         CB --> CFN["CloudFormation Deploy\n(Nested Stacks via S3)"]
     end
 
-    subgraph Q3["Câu 3 (4đ): Microservices CI/CD (Fedora Local - $0 AWS)"]
-        GH3["GitHub Repo\n(microservices/)"] --> JEN["Jenkins\n(Podman Compose :Z)"]
-        JEN --> SQ["Unit Test &\nSonarQube Scan"]
-        SQ --> TRV["Container Build &\nTrivy Scan"]
-        TRV --> DH["Push Docker Hub"]
-        DH --> K8S["Deploy kind Cluster\n(provider=podman)\n~/.kube/lab02-config"]
+    subgraph Q3["Câu 3 (4đ): Microservices CI/CD GitOps ($0 AWS)"]
+        GH3["GitHub Repo\n(microservices/)"] --> GHA3["GitHub Actions\n(pytest-cov + Build/Push)"]
+        GHA3 --> SQ["SonarQube Cloud\n(Quality Gate)"]
+        SQ --> DH["Docker Hub\n(Push Images)"]
+        DH --> GITOPS["Update Tag\n(k8s/manifests.yaml)"]
+        GITOPS --> ARGO["Argo CD GitOps\n(kind ~/.kube/lab02-config)"]
     end
 ```
 
 ### Các Nguyên Tắc Kỹ Thuật Bắt Buộc
 1. **Câu 1 — Bắt buộc S3 Remote State:** GitHub Runner bị xóa sau mỗi lần chạy; dùng S3 backend (`use_lockfile = true`, không cần DynamoDB) để đảm bảo luôn chạy được `terraform destroy` tự động, không bỏ sót NAT Gateway gây cạn 50 USD.
 2. **Câu 2 — `git-remote-codecommit` + `package` + Taskcat `us-east-1`:** Learner Lab không cho tạo IAM User (nên không có Git HTTPS credentials tĩnh) → đẩy code lên CodeCommit qua `git-remote-codecommit`. CodeBuild chạy `cfn-lint` → `taskcat` (chỉ 1 region `us-east-1`) → `aws cloudformation package` để CodePipeline triển khai được Nested Stacks bằng `LabRole`. Nếu Learner Lab chặn quyền CodeCommit/CodePipeline, chuyển sang phương án dự phòng GitHub/S3 Source và ghi rõ bằng chứng trong báo cáo.
-3. **Câu 3 — Cách ly tuyệt đối Kubernetes & chuẩn SELinux Fedora:**
-   - Toàn bộ stack Jenkins + SonarQube chạy local bằng **Podman Compose** với nhãn volume **`:Z`** cho SELinux.
-   - Cụm Kubernetes dùng **`kind`** với `KIND_EXPERIMENTAL_PROVIDER=podman` và xuất kubeconfig riêng ra **`~/.kube/lab02-config`** — **tuyệt đối không chạm vào `~/.kube/config` mặc định** của cụm 3-node sẵn có.
+3. **Câu 3 — Cách ly tuyệt đối Kubernetes & GitOps với Argo CD:**
+   - Pipeline CI chạy trên **GitHub Actions** (`pytest` + `SonarQube Cloud` Quality Gate + build/push **Docker Hub**) rồi cập nhật tag image trong `microservices/k8s/manifests.yaml` (`[skip ci]`).
+   - Cụm Kubernetes dùng **`kind`** (`KIND_EXPERIMENTAL_PROVIDER=podman`) cài **Argo CD** tự động đồng bộ từ GitHub và xuất kubeconfig riêng ra **`~/.kube/lab02-config`** — **tuyệt đối không chạm vào `~/.kube/config` mặc định** của cụm 3-node sẵn có.
 
 ---
 
@@ -73,7 +73,9 @@ nt548-lab2/
 ├── .gitignore                           # Chặn state, secrets, taskcat_outputs, lab02-config, build cache
 ├── .github/
 │   └── workflows/
-│       └── terraform.yml                # Câu 1: Checkov + Terraform Plan/Apply + Manual Destroy
+│       ├── terraform.yml                # Câu 1: Checkov + Terraform Plan/Apply + Manual Destroy
+│       ├── cloudformation.yml           # Câu 2: CodeCommit Sync + cfn-lint + Taskcat + Deploy/Destroy
+│       └── microservices.yml            # Câu 3: pytest + SonarQube Cloud + Docker Hub + GitOps Tag
 ├── terraform/                           # Câu 1: Kế thừa Lab 01 + S3 backend + Hardening + .checkov.yml
 │   ├── backend.tf
 │   ├── main.tf
@@ -86,16 +88,15 @@ nt548-lab2/
 │   ├── templates/
 │   ├── buildspec.yml                    # cfn-lint -> taskcat -> aws cloudformation package
 │   └── .taskcat.yml                     # Khóa region: us-east-1
-├── microservices/                       # Câu 3: 2-3 service mẫu nhẹ (Python/Node.js)
-│   ├── Jenkinsfile                      # Declarative Pipeline (Test -> SonarQube -> Build -> Trivy -> Push -> Deploy)
-│   ├── service-a/                       # Service 1 (code, unit test, Dockerfile)
-│   ├── service-b/                       # Service 2 (code, unit test, Dockerfile)
-│   ├── api-gateway/                     # Service 3 / Gateway (tùy chọn)
-│   └── k8s/                             # Kubernetes Deployment, Service manifests
-├── infra-local/                         # Câu 3: Hạ tầng CI/CD local trên Fedora
-│   ├── podman-compose.yml               # Jenkins + SonarQube + PostgreSQL (bind mount :Z)
-│   ├── jenkins/                         # Custom Jenkins image (kubectl, trivy, sonar-scanner, podman/buildah)
-│   └── kind-config.yaml                 # Cấu hình cụm kind chạy trên Podman
+├── microservices/                       # Câu 3: 2 FastAPI microservices + GitOps manifests
+│   ├── sonar-project.properties         # Cấu hình quét SonarQube Cloud + coverage.xml
+│   ├── service-a/                       # User Service (code, unit test, Dockerfile)
+│   ├── service-b/                       # Order Service + /api/summary (code, unit test, Dockerfile)
+│   └── k8s/
+│       └── manifests.yaml               # Kubernetes Namespace, Deployments, Services (NodePort 30080)
+├── infra-local/                         # Câu 3: Hạ tầng kind + Argo CD trên Fedora
+│   ├── kind-config.yaml                 # Cấu hình cụm kind chạy trên Podman (mở NodePort 30080)
+│   └── argocd-app.yaml                  # Khai báo Argo CD Application (GitOps automated sync)
 └── docs/
     ├── diagrams/                        # Sơ đồ 3 pipeline CI/CD
     ├── evidence/                        # Ảnh minh chứng chia theo q1/, q2/, q3/
@@ -112,12 +113,10 @@ nt548-lab2/
 - **CloudFormation tools:** `cfn-lint`, `taskcat`, `git-remote-codecommit` (`pip install --user cfn-lint taskcat git-remote-codecommit`).
 - **GitHub Repository Secrets** (cập nhật mỗi phiên 4h): `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `TF_STATE_BUCKET`, `MY_IP_CIDR`, `EC2_KEY_NAME`.
 
-### Riêng Câu 3 (Host Fedora Local)
-- **Podman** + **Podman Compose** (`podman-compose`), kích hoạt `podman.socket` user service.
-- **kind** (`>= 0.24`) chạy với `KIND_EXPERIMENTAL_PROVIDER=podman`.
+### Riêng Câu 3 (GitHub Actions + SonarQube Cloud + Argo CD trên `kind`)
+- **Podman** & **kind** (`>= 0.24`) chạy với `KIND_EXPERIMENTAL_PROVIDER=podman`.
 - **kubectl** (luôn chỉ định `--kubeconfig ~/.kube/lab02-config`).
-- **Trivy** (`trivy`) & tài khoản **Docker Hub** (Access Token).
-- Tham số kernel cho SonarQube: `vm.max_map_count >= 262144`.
+- Tài khoản **SonarQube Cloud** (`SONAR_TOKEN`, tắt Automatic Analysis để dùng CI-based analysis) và **Docker Hub** (`DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`).
 
 ---
 
@@ -142,21 +141,25 @@ nt548-lab2/
 3. Pipeline tự chạy `cfn-lint` → `taskcat` (giới hạn `us-east-1`) → `aws cloudformation package` → triển khai Nested Stacks.
 4. Kiểm tra Stack `CREATE_COMPLETE`, chụp minh chứng, rồi xóa cả Production Stack lẫn mọi Taskcat stack mồ côi (nếu có).
 
-### 6.3. Câu 3 — Jenkins + SonarQube + Trivy + Podman/`kind` (4 điểm)
-1. Chuẩn bị `vm.max_map_count=262144` và khởi động Jenkins + SonarQube bằng `podman-compose -f infra-local/podman-compose.yml up -d` (mọi bind mount dùng `:Z`).
-2. Tạo cụm `kind` **cách ly hoàn toàn**:
+### 6.3. Câu 3 — GitHub Actions + SonarQube Cloud + Argo CD + `kind` (4 điểm)
+1. Tạo cụm `kind` **cách ly hoàn toàn** và cài **Argo CD**:
    ```bash
    KIND_EXPERIMENTAL_PROVIDER=podman kind create cluster \
      --name nt548-lab2 \
      --config infra-local/kind-config.yaml \
      --kubeconfig ~/.kube/lab02-config
+   kubectl --kubeconfig ~/.kube/lab02-config create namespace argocd
+   kubectl --kubeconfig ~/.kube/lab02-config apply -n argocd --server-side --force-conflicts \
+     -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+   kubectl --kubeconfig ~/.kube/lab02-config apply -f infra-local/argocd-app.yaml
    ```
-3. Kích hoạt Pipeline trên Jenkins → theo dõi đủ các stage: **Checkout → Unit Test & SonarQube → Build Image & Trivy Scan → Push Docker Hub → Deploy `kind`**.
-4. Kiểm tra ứng dụng chạy trên cụm `kind` riêng:
+2. Cấu hình 3 GitHub Secrets (`SONAR_TOKEN`, `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`) và kích hoạt workflow `.github/workflows/microservices.yml` (`pytest` → `SonarQube Cloud` Quality Gate → build/push `Docker Hub` → cập nhật tag `microservices/k8s/manifests.yaml`).
+3. Argo CD tự động kéo commit mới về cụm `kind`, kiểm tra ứng dụng và endpoint:
    ```bash
-   kubectl --kubeconfig ~/.kube/lab02-config get pods,svc -A
+   kubectl --kubeconfig ~/.kube/lab02-config get pods,svc -n nt548-lab2
+   curl -s http://localhost:30080/health && curl -s http://localhost:30080/api/summary
    ```
-5. Dọn dẹp sau khi chụp minh chứng: `kind delete cluster --name nt548-lab2` và `podman-compose down`.
+4. Dọn dẹp sau khi chụp minh chứng: `KIND_EXPERIMENTAL_PROVIDER=podman kind delete cluster --name nt548-lab2 --kubeconfig ~/.kube/lab02-config && rm -f ~/.kube/lab02-config`.
 
 ---
 

@@ -1,7 +1,7 @@
 # ==============================================================================
 # NT548 - Lab 02 (.gitignore)
-# Terraform, CloudFormation, Checkov, Taskcat, Trivy, SonarQube,
-# Podman/Jenkins/Kind (Kubeconfig Isolation), Python/Node.js & Report Temp
+# Terraform, CloudFormation, Checkov, Taskcat, SonarQube Cloud,
+# GitHub Actions, Argo CD, kind (Kubeconfig Isolation), Python & Report Temp
 # ==============================================================================
 
 # --- Terraform (Câu 1) ---
@@ -37,19 +37,11 @@ taskcat_outputs/
 .scannerwork/
 **/.scannerwork/
 checkov-report.*
-trivy-report.*
 sarif-*.json
 results_json.json
 *.sarif
 
-# --- Local CI/CD Stack: Podman Compose, Jenkins, SonarQube & Kind (Câu 3) ---
-jenkins_home/
-**/jenkins_home/
-sonarqube_data/
-sonarqube_logs/
-sonarqube_extensions/
-postgres_data/
-**/volumes/
+# --- Local Kubernetes Isolation: kind (Câu 3) ---
 # Chặn tuyệt đối mọi kubeconfig (đặc biệt ~/.kube/lab02-config nếu vô tình copy vào repo)
 *kubeconfig*
 *lab02-config*

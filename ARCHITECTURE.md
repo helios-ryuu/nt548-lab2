@@ -11,10 +11,10 @@ Tài liệu này cung cấp bản thiết kế tổng thể cho **3 pipeline CI/
 | Tiêu Chí | Lab 01 (`nt548-lab1`) | Lab 02 (`nt548-lab2`) | Ảnh Hưởng Đến Cách Vẽ Sơ Đồ |
 | :--- | :--- | :--- | :--- |
 | **Trọng tâm kiến trúc** | **Data Plane (Hạ tầng tĩnh):** VPC, Subnets, Route Tables, IGW, NAT GW + EIP, Security Groups, 2 EC2. | **Control Plane (3 Pipeline CI/CD & DevSecOps):** Tự động hóa hạ tầng Lab 01 (Câu 1 & 2) + CI/CD Microservices (Câu 3). | Lab 01 phóng to chi tiết bên trong VPC; Lab 02 **thu gọn VPC thành 1 khối đích** để nhường chỗ cho Triggers, Stages, Security Gates và Artifact/State Storage. |
-| **Phạm vi môi trường** | 100% trên **AWS (`us-east-1`)**. | **Hybrid:** AWS (`us-east-1`) cho Câu 1 & Câu 2; **Fedora Local** (`Podman Compose` + `kind`, \$0 AWS) cho Câu 3. | Lab 01 dùng 1 khung `AWS Cloud`; Lab 02 cần phân ranh giới rõ **Developer / GitHub → CI/CD Runner → AWS Cloud** (Câu 1, 2) và **External Registries ↔ Fedora Host (Podman + `kind`)** (Câu 3). |
+| **Phạm vi môi trường** | 100% trên **AWS (`us-east-1`)**. | **Hybrid:** AWS (`us-east-1`) cho Câu 1 & Câu 2; **GitHub Actions + SonarQube Cloud + Argo CD trên Fedora `kind`** (\$0 AWS) cho Câu 3. | Lab 01 dùng 1 khung `AWS Cloud`; Lab 02 phân ranh giới rõ **Developer / GitHub → CI Runner → AWS Cloud** (Câu 1, 2) và **GitHub Actions / SonarQube Cloud / Docker Hub ↔ Fedora `kind` + Argo CD** (Câu 3). |
 | **Triển khai & Quản lý State** | Chạy CLI thủ công; Terraform dùng **local state**; CFN upload S3 thủ công qua `aws s3 sync`. | Tự động qua GitHub Actions / CodeCommit; Terraform dùng **S3 Remote State (`use_lockfile = true`)**; CFN dùng **`aws cloudformation package`** đẩy tự động lên S3. | Sơ đồ Câu 1 & 2 phải thể hiện rõ **S3 Bucket đóng vai trò State/Lock/Package** nằm tách biệt bên cạnh khối VPC mục tiêu. |
-| **Kiểm thử & Bảo mật (DevSecOps)** | Kiểm thử **sau triển khai** (`verify-infra.sh`: TC-01 → TC-07). | **Shift-Left Security & Quality Gates** trước/trong khi deploy: `Checkov` (Câu 1), `cfn-lint` + `Taskcat` (Câu 2), `Unit Test` + `SonarQube Quality Gate` + `Trivy` (Câu 3). | Mỗi pipeline cần vẽ nổi bật **các cổng kiểm soát (Quality/Security Gates)** chặn luồng nếu scan FAIL (màu cam/đỏ). |
-| **Ràng buộc an toàn đặc thù** | Tránh quên NAT GW + EIP gây hao ngân sách 50 USD. | **3 rủi ro mới:** (1) Stack `tCaT-*` mồ côi từ Taskcat; (2) Giới hạn IAM Learner Lab chặn CodeBuild & `LabRole` thiếu `codepipeline.amazonaws.com`; (3) SELinux `:Z` & **cô lập `~/.kube/lab02-config`** khỏi cụm K8s 3-node sẵn có trên Fedora. | Sơ đồ Câu 2 cần vẽ thêm hộp nét đứt `[AWS Native Reference — Blocked on Learner Lab]`; sơ đồ Câu 3 bắt buộc có **Bức tường cách ly (Isolation Boundary)** giữa cụm `kind` Lab 02 và cụm K8s 3-node gốc. |
+| **Kiểm thử & Bảo mật (DevSecOps)** | Kiểm thử **sau triển khai** (`verify-infra.sh`: TC-01 → TC-07). | **Shift-Left Security & Quality Gates** trước/trong khi deploy: `Checkov` (Câu 1), `cfn-lint` + `Taskcat` (Câu 2), `Unit Test` + `SonarQube Cloud Quality Gate` (Câu 3). | Mỗi pipeline cần vẽ nổi bật **các cổng kiểm soát (Quality/Security Gates)** chặn luồng nếu scan FAIL (màu cam/đỏ). |
+| **Ràng buộc an toàn đặc thù** | Tránh quên NAT GW + EIP gây hao ngân sách 50 USD. | **3 rủi ro mới:** (1) Stack `tCaT-*` mồ côi từ Taskcat; (2) Giới hạn IAM Learner Lab chặn CodeBuild & `LabRole` thiếu `codepipeline.amazonaws.com`; (3) **Cô lập `~/.kube/lab02-config`** khỏi cụm K8s 3-node sẵn có trên Fedora & tránh vòng lặp CI GitOps (`[skip ci]`). | Sơ đồ Câu 2 cần vẽ thêm hộp nét đứt `[AWS Native Reference — Blocked on Learner Lab]`; sơ đồ Câu 3 bắt buộc có **Bức tường cách ly (Isolation Boundary)** giữa cụm `kind` Lab 02 và cụm K8s 3-node gốc. |
 | **Số lượng sơ đồ Draw.io** | **1 sơ đồ 16:9** (`architecture.drawio`). | **3 sơ đồ 16:9 độc lập** (mỗi câu 1 sơ đồ riêng: `q1-terraform-cicd`, `q2-cfn-cicd`, `q3-microservices-cicd`). | Không nhồi cả 3 câu vào 1 hình duy nhất vì sẽ rối chữ khi đưa vào Báo cáo Word. |
 
 ---
@@ -141,48 +141,53 @@ Tài liệu này cung cấp bản thiết kế tổng thể cho **3 pipeline CI/
 
 ---
 
-## 4. Câu 3 (4 Điểm): Kiến Trúc CI/CD Microservices (Jenkins + SonarQube + Trivy + Podman/`kind`)
+## 4. Câu 3 (4 Điểm): Kiến Trúc CI/CD Microservices GitOps (GitHub Actions + SonarQube Cloud + Argo CD + `kind`)
 
 ### 4.1. Sơ Đồ Kiến Trúc (ASCII — Tỉ Lệ 16:9)
 
-> **Quy ước luồng:** `[1]` Checkout GitHub → `[2]` Unit Test & SonarQube Quality Gate → `[3]` Build OCI Images → `[4]` Trivy Scan → `[5]` Push Docker Hub & Deploy `kind` (`~/.kube/lab02-config`).
+> **Quy ước luồng:** `[1]` Push/PR GitHub → `[2]` GitHub Actions (`pytest-cov` + SonarQube Cloud Quality Gate) → `[3]` Build & Push Docker Hub + Update Tag `k8s/manifests.yaml` (`[skip ci]`) → `[4]` Argo CD GitOps Sync vào cụm `kind` (`~/.kube/lab02-config`).
 
 ```text
 +------------------------------------------------------------------------------------------------------------------------------------------------------------+
-|                                     NT548 LAB 02 — CAU 3: MICROSERVICES CI/CD (JENKINS + SONARQUBE + TRIVY + PODMAN/KIND - 16:9)                           |
+|                       NT548 LAB 02 — CAU 3: MICROSERVICES CI/CD GITOPS (GITHUB ACTIONS + SONARQUBE CLOUD + ARGO CD + KIND - 16:9)                          |
 +------------------------------------------------------------------------------------------------------------------------------------------------------------+
 |                                                                                                                                                            |
-|  +------------------------+       +----------------------------------------+                             +----------------------------------------------+  |
-|  | [ICON: User]           |       | [ICON: GitHub]                         |                             | [ICON: Docker Hub] External OCI Registry     |  |
-|  | App Dev / Tech Lead    |------>| Repo: nt548-lab2 (microservices/)      |                             | docker.io/<user>/nt548-{gw,svc-a,svc-b}:tag  |  |
-|  | Push code / Trigger    |       |  - Jenkinsfile, k8s/*.yaml             |                             |  ^                                           |  |
-|  +------------------------+       |  - service-a, service-b, api-gateway   |                             |  | [5a] Push Verified OCI Images             |  |
-|                                   +----------------------------------------+                             +--+-------------------------------------------+  |
-|                                                       |                                                     |                                              |
-|  +----------------------------------------------------|-----------------------------------------------------|-------------------------------------------+  |
-|  | FEDORA LOCAL HOST (Cost: $0 AWS | SELinux Enforcing: Bind mounts ':Z' | sysctl vm.max_map_count >= 262144)                                           |  |
-|  |                                                    v                                                     |                                           |  |
-|  |  +---------------------------------------------------------------------------------------------------+   |  +-------------------------------------+  |  |
-|  |  | PODMAN COMPOSE STACK (infra-local/podman-compose.yml — Volumes :Z)                                |   |  | KUBERNETES: Lab 02 kind Cluster     |  |  |
-|  |  |                                                                                                   |   |  | Provider  : podman                  |  |  |
-|  |  |  +---------------------------------------------------------------------------------------------+  |   |  | Name      : nt548-lab2              |  |  |
-|  |  |  | [ICON: Jenkins] Custom Jenkins Controller (:8080) — +kubectl +trivy +sonar-scanner +oci     |  |   |  | Kubeconfig: ~/.kube/lab02-config    |  |  |
-|  |  |  |                                                                                             |  |   |  |                                     |  |  |
-|  |  |  |  [1] Checkout --> [2] Unit Test & SonarQube --> [3] Build OCI --> [4] Trivy Scan            |--+---+  | Namespace: nt548-lab2               |  |  |
-|  |  |  |      (GitHub)         (Coverage + Gate)         (Non-root)        (HIGH,CRITICAL)           |  |      | +---------------------------------+ |  |  |
-|  |  |  |                               |                                         |                   |  |      | | [ICON: K8s Svc] api-gateway     | |  |  |
-|  |  |  |                               |        [5b] kubectl --kubeconfig lab02-config apply -f k8s/ |--+------+>| (NodePort / extraPortMappings)  | |  |  |
-|  |  |  +-------------------------------|-----------------------------------------+-------------------+  |      | |      |                  |       | |  |  |
-|  |  |                                  | [2] Scan & Wait Quality Gate            |                      |      | |      v                  v       | |  |  |
-|  |  |                                  v                                         v                      |      | | +-------------+ +-------------+ | |  |  |
-|  |  |  +---------------------------------------------------+  +--------------------------------------+  |      | | | service-a   | | service-b   | | |  |  |
-|  |  |  | [ICON: SonarQube] (:9000) + PostgreSQL            |  | [ICON: Trivy] Local Vulnerability DB |  |      | | | (/health)   | | (/health)   | | |  |  |
-|  |  |  |  - Code Quality, Bugs, Coverage, Duplication      |  |  - Fail build on critical CVEs       |  |      | | +-------------+ +-------------+ | |  |  |
-|  |  |  +---------------------------------------------------+  +--------------------------------------+  |      | +---------------------------------+ |  |  |
-|  |  +---------------------------------------------------------------------------------------------------+      +-------------------------------------+  |  |
+|  +------------------------+       +----------------------------------------------------+       +--------------------------------------------------------+  |
+|  | [ICON: User]           |       | [ICON: GitHub]  Repo: helios-ryuu/nt548-lab2       |       | [ICON: GitHub Actions] .github/workflows/microservices |  |
+|  | Developer / Tech Lead  |------>|  - microservices/service-{a,b}/ (FastAPI)          |------>|  [1] Job 1: pytest-cov -> SonarQube Cloud (Gate Wait)  |  |
+|  | Push code / Open PR    |       |  - microservices/k8s/manifests.yaml                |<------|  [2] Job 2: docker build/push -> Commit Tag [skip ci]  |  |
+|  +------------------------+       +----------------------------------------------------+       +-------------------+------------------------------+-----+  |
+|                                                             ^                                                      | [1] Scan                   | [2] Push |
+|                                                             | [4] GitOps Poll / Pull Sync                        v                              v          |
+|                                                             |                                  +----------------------------+ +-----------------------+    |
+|                                                             |                                  | [ICON: SonarQube Cloud]    | | [ICON: Docker Hub]    |    |
+|                                                             |                                  | sonarcloud.io (QualityGate)| | nt548-service-{a,b}   |    |
+|                                                             |                                  +----------------------------+ +-----------+-----------+    |
+|  +----------------------------------------------------------|-----------------------------------------------------------------------------|-------------+  |
+|  | FEDORA LOCAL HOST (Cost: $0 AWS | Provider: podman)      |                                                                             | Pull (Always)  |
+|  |                                                          |                                                                             v                |
+|  |  +-------------------------------------------------------|-------------------------------------------------------------------------------------------+  |
+|  |  | KUBERNETES: Lab 02 kind Cluster (name: nt548-lab2 | kubeconfig: ~/.kube/lab02-config | extraPortMappings: 30080 -> localhost:30080)               |  |
+|  |  |                                                       |                                                                                           |  |
+|  |  |  +----------------------------------------------------+---------------+       +----------------------------------------------------------------+  |  |
+|  |  |  | Namespace: argocd (Argo CD GitOps Controller)                      |       | Namespace: nt548-lab2 (microservices/k8s/manifests.yaml)       |  |  |
+|  |  |  |                                                                    |       |                                                                |  |  |
+|  |  |  |  +--------------------------------------------------------------+  |       |  +----------------------------------------------------------+  |  |  |
+|  |  |  |  | [ICON: Argo CD] Application: nt548-lab2-microservices        |  |  [4]  |  | [ICON: K8s Svc] service-b (:8002)                        |  |  |  |
+|  |  |  |  |  - SyncPolicy: automated (prune: true, selfHeal: true)       |--+------>|  | NodePort 30080 <-- curl http://localhost:30080           |  |  |  |
+|  |  |  |  |  - Web UI via port-forward -> https://localhost:8443         |  | Apply |  | - /health, /api/orders, /api/summary                     |  |  |  |
+|  |  |  |  +--------------------------------------------------------------+  |       |  +---------------------------+------------------------------+  |  |  |
+|  |  |  +--------------------------------------------------------------------+       |                             | ClusterIP DNS (service-a:8001)   |  |  |
+|  |  |                                                                               |                             v                                  |  |  |
+|  |  |  +--------------------------------------------------------------------+       |  +----------------------------------------------------------+  |  |  |
+|  |  |  | [GITOPS PULL MODEL] Security & Simplicity                          |       |  | [ICON: K8s Svc] service-a (:8001)                        |  |  |  |
+|  |  |  |  - Argo CD chu dong keo YAML tu Git, khong can luu kubeconfig CI   |       |  | ClusterIP (Internal) - /health, /api/users               |  |  |  |
+|  |  |  +--------------------------------------------------------------------+       |  +----------------------------------------------------------+  |  |  |
+|  |  |                                                                               +----------------------------------------------------------------+  |  |
+|  |  +---------------------------------------------------------------------------------------------------------------------------------------------------+  |
 |  |                                                                                                                                                      |  |
-|  |  ==================================== STRICT KUBERNETES ISOLATION BOUNDARY (--kubeconfig ~/.kube/lab02-config) ====================================  |  |
-|  |  | [LOCKED / UNTOUCHED] Existing 3-Node Kubernetes Cluster (~/.kube/config) — Tuyet doi KHONG bi ghi de boi Lab 02                                |  |  |
+|  |  =================================== STRICT KUBERNETES ISOLATION BOUNDARY (--kubeconfig ~/.kube/lab02-config) =====================================  |  |
+|  |  | [LOCKED / UNTOUCHED] Existing 3-Node Kubernetes Cluster (~/.kube/config) - Tuyet doi KHONG bi ghi de boi Lab 02                                |  |  |
 |  +------------------------------------------------------------------------------------------------------------------------------------------------------+  |
 |                                                                                                                                                            |
 +------------------------------------------------------------------------------------------------------------------------------------------------------------+
@@ -192,11 +197,11 @@ Tài liệu này cung cấp bản thiết kế tổng thể cho **3 pipeline CI/
 
 | Thành Phần | Cấu Hình Cốt Lõi | Vai Trò & Ràng Buộc An Toàn |
 | :--- | :--- | :--- |
-| **Microservices (`microservices/`)** | 2–3 service nhẹ (Python FastAPI / Node.js Express), có `/health`, unit test + `coverage.xml`, `Dockerfile` multi-stage non-root. | Giảm kích thước image & số lượng CVE khi quét Trivy; cung cấp coverage cho SonarQube. |
-| **Jenkins (`:8080`)** | Custom image build trên Podman, cài sẵn `kubectl`, `trivy`, `sonar-scanner`, `buildah`/`podman`. | Điều phối pipeline 5 stage; lưu 3 credentials (`dockerhub-creds`, `sonarqube-token`, `lab02-kubeconfig`). |
-| **SonarQube (`:9000`) + PostgreSQL** | Podman Compose với bind mount gắn **`:Z`**, host đặt `vm.max_map_count >= 262144`. | Kiểm tra chất lượng mã nguồn, bugs, code smells, coverage & Quality Gate. |
-| **Trivy** | Quét image OCI trước khi push (`HIGH,CRITICAL`). | Ngăn image chứa lỗ hổng nghiêm trọng được đẩy lên Docker Hub và deploy vào Kubernetes. |
-| **Cụm `kind` (`nt548-lab2`)** | `KIND_EXPERIMENTAL_PROVIDER=podman` + **`--kubeconfig ~/.kube/lab02-config`**. | Cô lập hoàn toàn khỏi `~/.kube/config` của cụm 3-node sẵn có; ánh xạ port qua `extraPortMappings` để test HTTP. |
+| **Microservices (`microservices/`)** | 2 Python FastAPI services (`service-a` cổng `8001`, `service-b` cổng `8002` gọi nội bộ `service-a` qua `/api/summary`), unit test `pytest-cov` + `Dockerfile` non-root (`UID 10001`). | Giữ pipeline gọn nhẹ, coverage cao và chứng minh giao tiếp liên dịch vụ trong Kubernetes. |
+| **GitHub Actions (`.github/workflows/microservices.yml`)** | 2 jobs (`test-and-sonarqube` → `build-push-gitops`), tự động cập nhật tag trong `k8s/manifests.yaml` với `[skip ci]`. | Runner chạy trên GitHub Cloud (`ubuntu-latest`); `paths` loại trừ `microservices/k8s/**` để chống lặp CI vô hạn. |
+| **SonarQube Cloud (`sonarcloud.io`)** | Tích hợp qua `SonarSource/sonarqube-scan-action@v5`, `sonar-project.properties` bật `sonar.qualitygate.wait=true`. | Quét code quality, bugs, coverage (`coverage.xml`) & chặn push Docker Hub nếu Quality Gate FAIL; tắt Automatic Analysis để không xung đột CI. |
+| **Docker Hub (`docker.io`)** | Đẩy image `nt548-service-a` & `nt548-service-b` với tag `:<7-char-SHA>` và `:latest`. | Registry trung gian để cụm `kind` pull đúng phiên bản image vừa build (`imagePullPolicy: Always`). |
+| **Argo CD & Cụm `kind` (`nt548-lab2`)** | `KIND_EXPERIMENTAL_PROVIDER=podman`, `infra-local/argocd-app.yaml` (`automated`, `prune`, `selfHeal`), `--kubeconfig ~/.kube/lab02-config`. | Deploy theo mô hình Pull GitOps (`Synced`/`Healthy`), cô lập 100% khỏi `~/.kube/config` gốc và truy cập qua `http://localhost:30080`. |
 
 ---
 
@@ -204,23 +209,23 @@ Tài liệu này cung cấp bản thiết kế tổng thể cho **3 pipeline CI/
 
 - **Chuẩn khung & xuất file:**
   - Chọn **16:9** (`1920 × 1080 px`, khổ ngang Landscape) cho cả 3 sơ đồ.
-  - Xuất nguồn `.drawio` và ảnh PNG độ phân giải cao (`2x–4x`) vào `docs/diagrams/`:
-    - Câu 1: `docs/diagrams/q1-terraform-cicd.drawio` & `q1-terraform-cicd.png`
-    - Câu 2: `docs/diagrams/q2-cfn-cicd.drawio` & `q2-cfn-cicd.png`
-    - Câu 3: `docs/diagrams/q3-microservices-cicd.drawio` & `q3-microservices-cicd.png`
-- **Thư viện Icon trong Draw.io:** Bấm **More Shapes...** → bật **AWS 2024** (hoặc **AWS 2025**), **Kubernetes**, **General / Flowchart** (có thể chèn logo SVG chính thức cho GitHub Actions, Terraform, Checkov, Jenkins, SonarQube, Trivy, Podman, Docker Hub).
+  - Xuất nguồn `.drawio` và ảnh PNG độ phân giải cao (`2x–4x`) vào `diagrams/`:
+    - Câu 1: `diagrams/1-architecture.drawio` & `diagrams/1-architecture-4x.png`
+    - Câu 2: `diagrams/2-architecture.drawio` & `diagrams/2-architecture-4x.png`
+    - Câu 3: `diagrams/3-architecture.drawio` & `diagrams/3-architecture-4x.png`
+- **Thư viện Icon trong Draw.io:** Bấm **More Shapes...** → bật **AWS 2024** (hoặc **AWS 2025**), **Kubernetes**, **General / Flowchart** (có thể chèn logo SVG chính thức cho GitHub Actions, Terraform, Checkov, SonarQube Cloud, Argo CD, Docker Hub, `kind`).
 - **Bảng ánh xạ Shape & Màu sắc nhất quán cho cả 3 sơ đồ:**
 
 | Thành Phần | Shape / Icon Khuyến Nghị | Quy Ước Màu Khung / Nền |
 | :--- | :--- | :--- |
 | **Khối Developer / GitHub** | `User` / `GitHub` icon | Xám đậm (`#333333`), nền trắng/xám nhạt |
-| **Pipeline Runner (GitHub Actions / Jenkins)** | Khung chữ nhật bo góc, chia rõ các hộp Stage nối mũi tên trái → phải | Viền xanh dương đậm (`#0066CC`), nền xanh rất nhạt |
-| **Security & Quality Gates (`Checkov`, `cfn-lint`, `Taskcat`, `SonarQube`, `Trivy`)** | Hình lục giác / khiên / hộp nổi bật đặt trên luồng pipeline | Viền cam/đỏ (`#D9534F` hoặc `#E67E22`), nền vàng/cam nhạt |
+| **Pipeline Runner (GitHub Actions)** | Khung chữ nhật bo góc, chia rõ các hộp Job/Stage nối mũi tên trái → phải | Viền xanh dương đậm (`#0066CC`), nền xanh rất nhạt |
+| **Security & Quality Gates (`Checkov`, `cfn-lint`, `Taskcat`, `SonarQube Cloud`)** | Hình lục giác / khiên / hộp nổi bật đặt trên luồng pipeline | Viền cam/đỏ (`#D9534F` hoặc `#E67E22`), nền vàng/cam nhạt |
 | **Khối AWS Cloud & Region (`us-east-1`)** | `AWS Cloud` + `Region` (nét đứt) | Viền đen/xám đậm & xanh dương nét đứt |
 | **S3 State / Package Bucket** | `Amazon S3` icon | Icon xanh lá (`#3F8624`) |
 | **AWS CodeCommit / CloudFormation** | `AWS CodeCommit` & `AWS CloudFormation` icons | Icon hồng/tím (`Developer Tools` / `Management`) |
 | **AWS CodeBuild / CodePipeline (Tham chiếu bị chặn)** | Hộp nét đứt ghi rõ `Blocked on Learner Lab` | Viền xám/đỏ **nét đứt**, làm mờ nhẹ (`opacity: 75%`) để phân biệt với luồng chạy thật |
 | **Target VPC (Câu 1 & 2)** | `VPC` icon thu gọn chứa 2 khung con `Public Subnet` & `Private Subnet` (gồm IGW, NAT+EIP, 2 EC2) | Giữ đúng hệ màu xanh lá (`Public`) / xanh dương (`Private`) như Lab 01 để đồng bộ hai bài báo cáo |
-| **Fedora Host & Podman Stack (Câu 3)** | Khung lớn ghi rõ `Fedora Host (SELinux :Z)` | Viền tím/xanh Fedora (`#51A2DA`) |
+| **Fedora Host & Argo CD GitOps (Câu 3)** | Khung lớn ghi rõ `Fedora Host (kind provider=podman)` + icon `Argo CD` | Viền tím/xanh Fedora (`#51A2DA`) & cam Argo CD (`#EF7B4D`) |
 | **Cụm `kind` & Microservices (Câu 3)** | `Kubernetes` icon + `Service` + `Pod` icons | Viền xanh dương Kubernetes (`#326CE5`), nền xanh nhạt |
 | **Bức tường cách ly K8s (`~/.kube/config`)** | Đường kẻ đôi màu đỏ đậm + icon ổ khóa ở đáy sơ đồ Câu 3 | Viền đỏ đậm (`#C0392B`), nền xám cảnh báo |

@@ -1,0 +1,22 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: nt548-lab2-microservices
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/helios-ryuu/nt548-lab2.git
+    targetRevision: main
+    path: microservices/k8s
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: nt548-lab2
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

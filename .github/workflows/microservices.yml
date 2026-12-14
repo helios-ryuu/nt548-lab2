@@ -1,0 +1,137 @@
+name: Microservices CI/CD (SonarQube Cloud + GitOps)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "microservices/service-a/**"
+      - "microservices/service-b/**"
+      - "microservices/sonar-project.properties"
+      - ".github/workflows/microservices.yml"
+  push:
+    branches: [main]
+    paths:
+      - "microservices/service-a/**"
+      - "microservices/service-b/**"
+      - "microservices/sonar-project.properties"
+      - ".github/workflows/microservices.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: microservices-ci-main
+  cancel-in-progress: false
+
+jobs:
+  test-and-sonarqube:
+    name: Unit Test & SonarQube Cloud
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python -m pip install --no-cache-dir fastapi httpx pytest pytest-cov
+
+      - name: Run pytest & generate coverage reports
+        run: |
+          set -euo pipefail
+          for svc in service-a service-b; do
+            echo "=== Testing ${svc} ==="
+            (
+              cd "microservices/${svc}"
+              PYTHONPATH=. pytest --cov=app --cov-report=xml:coverage.xml --cov-report=term-missing
+            )
+          done
+
+      - name: Validate SONAR_TOKEN Secret
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [ -z "${SONAR_TOKEN}" ]; then
+            echo "::error::Missing required GitHub Secret: SONAR_TOKEN"
+            exit 1
+          fi
+
+      - name: SonarQube Cloud Scan & Quality Gate
+        uses: SonarSource/sonarqube-scan-action@v5
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          projectBaseDir: microservices
+
+  build-push-gitops:
+    name: Build, Push Docker Hub & Update GitOps Tag
+    needs: test-and-sonarqube
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Validate Docker Hub Secrets
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          for secret_name in DOCKERHUB_USERNAME DOCKERHUB_TOKEN; do
+            if [ -z "${!secret_name}" ]; then
+              echo "::error::Missing required GitHub Secret: ${secret_name}"
+              exit 1
+            fi
+          done
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and Push Microservices Images
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          set -euo pipefail
+          IMAGE_TAG="${GITHUB_SHA::7}"
+          for svc in service-a service-b; do
+            IMAGE_NAME="docker.io/${DOCKERHUB_USERNAME}/nt548-${svc}"
+            echo "=== Building & pushing ${IMAGE_NAME}:${IMAGE_TAG} ==="
+            docker build -t "${IMAGE_NAME}:${IMAGE_TAG}" -t "${IMAGE_NAME}:latest" "microservices/${svc}"
+            docker push "${IMAGE_NAME}:${IMAGE_TAG}"
+            docker push "${IMAGE_NAME}:latest"
+          done
+
+      - name: Update Kubernetes Manifests for Argo CD (GitOps)
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          set -euo pipefail
+          IMAGE_TAG="${GITHUB_SHA::7}"
+          sed -i -E \
+            -e "s|image: .*nt548-service-a:.*|image: docker.io/${DOCKERHUB_USERNAME}/nt548-service-a:${IMAGE_TAG}|" \
+            -e "s|image: .*nt548-service-b:.*|image: docker.io/${DOCKERHUB_USERNAME}/nt548-service-b:${IMAGE_TAG}|" \
+            microservices/k8s/manifests.yaml
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git diff --quiet microservices/k8s/manifests.yaml; then
+            git add microservices/k8s/manifests.yaml
+            git commit -m "chore(q3): update k8s image tags to ${IMAGE_TAG} [skip ci]"
+            git push origin main
+          else
+            echo "No changes to microservices/k8s/manifests.yaml"
+          fi
