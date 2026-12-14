@@ -20,7 +20,7 @@ spec:
     spec:
       containers:
         - name: service-a
-          image: docker.io/heliosryuu/nt548-service-a:latest
+          image: docker.io/heliosryuu/nt548-service-a:3905c3a
           imagePullPolicy: Always
           ports:
             - containerPort: 8001
@@ -61,7 +61,7 @@ spec:
     spec:
       containers:
         - name: service-b
-          image: docker.io/heliosryuu/nt548-service-b:latest
+          image: docker.io/heliosryuu/nt548-service-b:3905c3a
           imagePullPolicy: Always
           ports:
             - containerPort: 8002
