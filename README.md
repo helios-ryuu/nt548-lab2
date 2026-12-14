@@ -63,11 +63,12 @@ flowchart LR
 
 ---
 
-## 4. Cấu Trúc Thư Mục Dự Kiến
+## 4. Cấu Trúc Thư Mục
 
 ```text
 nt548-lab2/
 ├── README.md                            # Tài liệu tổng quan & hướng dẫn chấm bài
+├── ARCHITECTURE.md                      # Thiết kế chi tiết 3 pipeline & sơ đồ 16:9
 ├── RUNBOOK.md                           # Sổ tay vận hành chi tiết 3 câu (SOP) & Git cheatsheet
 ├── WBS.md                               # Phân rã công việc & lịch trình 21/11/2026 - 10/12/2026
 ├── .gitignore                           # Chặn state, secrets, taskcat_outputs, lab02-config, build cache
@@ -97,9 +98,12 @@ nt548-lab2/
 ├── infra-local/                         # Câu 3: Hạ tầng kind + Argo CD trên Fedora
 │   ├── kind-config.yaml                 # Cấu hình cụm kind chạy trên Podman (mở NodePort 30080)
 │   └── argocd-app.yaml                  # Khai báo Argo CD Application (GitOps automated sync)
+├── diagrams/                            # Sơ đồ 3 pipeline CI/CD (.drawio & PNG 4x)
+│   ├── 1-architecture.{drawio,png}
+│   ├── 2-architecture.{drawio,png}
+│   └── 3-architecture.{drawio,png}
 └── docs/
-    ├── diagrams/                        # Sơ đồ 3 pipeline CI/CD
-    ├── evidence/                        # Ảnh minh chứng chia theo q1/, q2/, q3/
+    ├── evidence/                        # 24 ảnh minh chứng & log kiểm toán theo q1/, q2/, q3/
     └── report/                          # Bản thảo & file Báo cáo Word hoàn chỉnh
 ```
 
@@ -111,10 +115,10 @@ nt548-lab2/
 - **AWS CLI v2** (`>= 2.15`), cấu hình `region = us-east-1`.
 - **Terraform** (`>= 1.10`) & **Checkov** (`pip install --user checkov`).
 - **CloudFormation tools:** `cfn-lint`, `taskcat`, `git-remote-codecommit` (`pip install --user cfn-lint taskcat git-remote-codecommit`).
-- **GitHub Repository Secrets** (cập nhật mỗi phiên 4h): `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `TF_STATE_BUCKET`, `MY_IP_CIDR`, `EC2_KEY_NAME`.
+- **GitHub Repository Secrets** (cập nhật mỗi phiên 4h): `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `TF_STATE_BUCKET`, `CFN_PACKAGE_BUCKET`, `MY_IP_CIDR`, `EC2_KEY_NAME`.
 
 ### Riêng Câu 3 (GitHub Actions + SonarQube Cloud + Argo CD trên `kind`)
-- **Podman** & **kind** (`>= 0.24`) chạy với `KIND_EXPERIMENTAL_PROVIDER=podman`.
+- **Podman** & **kind** (`>= 0.24`) chạy với `KIND_EXPERIMENTAL_PROVIDER=podman` (trên Fedora desktop nâng `fs.inotify.max_user_instances=8192` để `kube-proxy` chạy ổn định).
 - **kubectl** (luôn chỉ định `--kubeconfig ~/.kube/lab02-config`).
 - Tài khoản **SonarQube Cloud** (`SONAR_TOKEN`, tắt Automatic Analysis để dùng CI-based analysis) và **Docker Hub** (`DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`).
 
@@ -131,19 +135,17 @@ nt548-lab2/
 4. Merge vào `main` → tự động chạy `terraform apply -auto-approve`.
 5. Xác minh hạ tầng trên AWS Console/CLI, chụp ảnh minh chứng, sau đó chạy ngay workflow **`workflow_dispatch` → `action=destroy`** để xóa sạch tài nguyên.
 
-### 6.2. Câu 2 — CloudFormation + CodeCommit + CodeBuild + CodePipeline (3 điểm)
-1. Tạo repo CodeCommit `nt548-lab2-cfn` trên `us-east-1` và đẩy thư mục `cloudformation/` qua `git-remote-codecommit`:
-   ```bash
-   git remote add codecommit codecommit::us-east-1://nt548-lab2-cfn
-   git push codecommit main
-   ```
-2. Tạo CodeBuild Project & CodePipeline (Source → Build/Test → Deploy CloudFormation) sử dụng **`LabRole`**.
-3. Pipeline tự chạy `cfn-lint` → `taskcat` (giới hạn `us-east-1`) → `aws cloudformation package` → triển khai Nested Stacks.
-4. Kiểm tra Stack `CREATE_COMPLETE`, chụp minh chứng, rồi xóa cả Production Stack lẫn mọi Taskcat stack mồ côi (nếu có).
+### 6.2. Câu 2 — CloudFormation + CodeCommit + `cfn-lint` / `Taskcat` (3 điểm)
+1. Chuẩn bị S3 package bucket (`nt548-lab2-cfn-<account-id>-us-east-1`), repo CodeCommit `nt548-lab2-cfn` và cấu hình `CFN_PACKAGE_BUCKET` trong GitHub Secrets.
+2. Lưu `cloudformation/buildspec.yml` chuẩn AWS CodeBuild (`cfn-lint` → `taskcat` → `aws cloudformation package`) cùng bằng chứng giới hạn quyền IAM Learner Lab (`docs/evidence/q2/sop0-aws-permissions.txt`).
+3. Workflow `.github/workflows/cloudformation.yml` tự đồng bộ code sang AWS CodeCommit qua `git-remote-codecommit`, chạy `cfn-lint` + `taskcat` (`us-east-1`) + `aws cloudformation package` + `aws cloudformation deploy` tạo Nested Stacks (`CREATE_COMPLETE`).
+4. Kiểm tra tài nguyên trên AWS Console, chụp minh chứng rồi chạy `workflow_dispatch` (`action=destroy`) kèm kiểm toán dọn sạch stack `tCaT-*` mồ côi.
 
 ### 6.3. Câu 3 — GitHub Actions + SonarQube Cloud + Argo CD + `kind` (4 điểm)
-1. Tạo cụm `kind` **cách ly hoàn toàn** và cài **Argo CD**:
+1. Tăng giới hạn `inotify`, tạo cụm `kind` **cách ly hoàn toàn** và cài **Argo CD**:
    ```bash
+   sudo sysctl -w fs.inotify.max_user_instances=8192
+   sudo sysctl -w fs.inotify.max_user_watches=1048576
    KIND_EXPERIMENTAL_PROVIDER=podman kind create cluster \
      --name nt548-lab2 \
      --config infra-local/kind-config.yaml \
@@ -151,11 +153,12 @@ nt548-lab2/
    kubectl --kubeconfig ~/.kube/lab02-config create namespace argocd
    kubectl --kubeconfig ~/.kube/lab02-config apply -n argocd --server-side --force-conflicts \
      -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
-   kubectl --kubeconfig ~/.kube/lab02-config apply -f infra-local/argocd-app.yaml
+   kubectl --kubeconfig ~/.kube/lab02-config wait --for=condition=Ready pods --all -n argocd --timeout=180s
    ```
-2. Cấu hình 3 GitHub Secrets (`SONAR_TOKEN`, `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`) và kích hoạt workflow `.github/workflows/microservices.yml` (`pytest` → `SonarQube Cloud` Quality Gate → build/push `Docker Hub` → cập nhật tag `microservices/k8s/manifests.yaml`).
-3. Argo CD tự động kéo commit mới về cụm `kind`, kiểm tra ứng dụng và endpoint:
+2. Cấu hình 3 GitHub Secrets (`SONAR_TOKEN`, `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`), push code lên `main` để `.github/workflows/microservices.yml` chạy (`pytest` → `SonarQube Cloud` Quality Gate → build/push `Docker Hub` → cập nhật tag `microservices/k8s/manifests.yaml`).
+3. Khai báo Argo CD Application, xác nhận trạng thái `Synced` / `Healthy` và kiểm tra ứng dụng + endpoint:
    ```bash
+   kubectl --kubeconfig ~/.kube/lab02-config apply -f infra-local/argocd-app.yaml
    kubectl --kubeconfig ~/.kube/lab02-config get pods,svc -n nt548-lab2
    curl -s http://localhost:30080/health && curl -s http://localhost:30080/api/summary
    ```
@@ -165,6 +168,7 @@ nt548-lab2/
 
 ## 7. Tài Liệu Liên Quan
 
+- **Thiết kế kiến trúc 3 pipeline & sơ đồ 16:9:** [ARCHITECTURE.md](./ARCHITECTURE.md)
 - **Sổ tay vận hành 3 câu & Git Cheatsheet cho nhóm:** [RUNBOOK.md](./RUNBOOK.md)
 - **Phân rã công việc & lịch trình (21/11/2026 – 10/12/2026):** [WBS.md](./WBS.md)
 - **Kho mã nguồn nền tảng (Lab 01 — Terraform & CloudFormation):** `nt548-lab1`

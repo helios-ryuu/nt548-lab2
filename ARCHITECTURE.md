@@ -145,7 +145,7 @@ Tài liệu này cung cấp bản thiết kế tổng thể cho **3 pipeline CI/
 
 ### 4.1. Sơ Đồ Kiến Trúc (ASCII — Tỉ Lệ 16:9)
 
-> **Quy ước luồng:** `[1]` Push/PR GitHub → `[2]` GitHub Actions (`pytest-cov` + SonarQube Cloud Quality Gate) → `[3]` Build & Push Docker Hub + Update Tag `k8s/manifests.yaml` (`[skip ci]`) → `[4]` Argo CD GitOps Sync vào cụm `kind` (`~/.kube/lab02-config`).
+> **Quy ước luồng:** `[1]` Push/PR GitHub → `[2]` GitHub Actions (`pytest-cov` + SonarQube Cloud Quality Gate) → `[3]` Build & Push Docker Hub + Bot commit tag `k8s/manifests.yaml` (`[skip ci]`) → `[4]` Argo CD GitOps Sync vào cụm `kind` (`~/.kube/lab02-config`).
 
 ```text
 +------------------------------------------------------------------------------------------------------------------------------------------------------------+
@@ -154,34 +154,37 @@ Tài liệu này cung cấp bản thiết kế tổng thể cho **3 pipeline CI/
 |                                                                                                                                                            |
 |  +------------------------+       +----------------------------------------------------+       +--------------------------------------------------------+  |
 |  | [ICON: User]           |       | [ICON: GitHub]  Repo: helios-ryuu/nt548-lab2       |       | [ICON: GitHub Actions] .github/workflows/microservices |  |
-|  | Developer / Tech Lead  |------>|  - microservices/service-{a,b}/ (FastAPI)          |------>|  [1] Job 1: pytest-cov -> SonarQube Cloud (Gate Wait)  |  |
-|  | Push code / Open PR    |       |  - microservices/k8s/manifests.yaml                |<------|  [2] Job 2: docker build/push -> Commit Tag [skip ci]  |  |
+|  | Developer / Tech Lead  |------>|  - microservices/service-{a,b}/ (FastAPI, pytest)  |------>|  [1] Job 1: pytest-cov -> SonarQube Cloud (Gate Wait)  |  |
+|  | Push code -> main      |       |  - microservices/k8s/manifests.yaml                |<------|  [2] Job 2: docker push -> github-actions[bot][skip ci]|  |
 |  +------------------------+       +----------------------------------------------------+       +-------------------+------------------------------+-----+  |
 |                                                             ^                                                      | [1] Scan                   | [2] Push |
-|                                                             | [4] GitOps Poll / Pull Sync                        v                              v          |
+|                                                             | [4] GitOps Poll / Auto-Sync                        v                              v          |
 |                                                             |                                  +----------------------------+ +-----------------------+    |
 |                                                             |                                  | [ICON: SonarQube Cloud]    | | [ICON: Docker Hub]    |    |
-|                                                             |                                  | sonarcloud.io (QualityGate)| | nt548-service-{a,b}   |    |
+|                                                             |                                  | helios-ryuu_nt548-lab2     | | heliosryuu/           |    |
+|                                                             |                                  | Passed | 100% Coverage     | | nt548-service-{a,b}   |    |
+|                                                             |                                  | (Auto Analysis: OFF)       | | :3905c3a, :latest     |    |
 |                                                             |                                  +----------------------------+ +-----------+-----------+    |
 |  +----------------------------------------------------------|-----------------------------------------------------------------------------|-------------+  |
-|  | FEDORA LOCAL HOST (Cost: $0 AWS | Provider: podman)      |                                                                             | Pull (Always)  |
+|  | FEDORA LOCAL HOST (Cost: $0 AWS | Podman 5.8.9 | sysctl fs.inotify.max_user_instances=8192)                                            | Pull (Always)  |
 |  |                                                          |                                                                             v                |
 |  |  +-------------------------------------------------------|-------------------------------------------------------------------------------------------+  |
-|  |  | KUBERNETES: Lab 02 kind Cluster (name: nt548-lab2 | kubeconfig: ~/.kube/lab02-config | extraPortMappings: 30080 -> localhost:30080)               |  |
+|  |  | KUBERNETES: Lab 02 kind Cluster v1.37.0 (name: nt548-lab2 | kubeconfig: ~/.kube/lab02-config | extraPortMappings: 30080 -> localhost:30080)       |  |
 |  |  |                                                       |                                                                                           |  |
 |  |  |  +----------------------------------------------------+---------------+       +----------------------------------------------------------------+  |  |
-|  |  |  | Namespace: argocd (Argo CD GitOps Controller)                      |       | Namespace: nt548-lab2 (microservices/k8s/manifests.yaml)       |  |  |
+|  |  |  | Namespace: argocd (Argo CD v3.6.6 GitOps Controller)               |       | Namespace: nt548-lab2 (microservices/k8s/manifests.yaml)       |  |  |
 |  |  |  |                                                                    |       |                                                                |  |  |
 |  |  |  |  +--------------------------------------------------------------+  |       |  +----------------------------------------------------------+  |  |  |
-|  |  |  |  | [ICON: Argo CD] Application: nt548-lab2-microservices        |  |  [4]  |  | [ICON: K8s Svc] service-b (:8002)                        |  |  |  |
-|  |  |  |  |  - SyncPolicy: automated (prune: true, selfHeal: true)       |--+------>|  | NodePort 30080 <-- curl http://localhost:30080           |  |  |  |
-|  |  |  |  |  - Web UI via port-forward -> https://localhost:8443         |  | Apply |  | - /health, /api/orders, /api/summary                     |  |  |  |
+|  |  |  |  | [ICON: Argo CD] Application: nt548-lab2-microservices        |  |  [4]  |  | [ICON: K8s Svc] service-b (:8002, Pod 1/1 Running)       |  |  |  |
+|  |  |  |  |  - Source: main -> microservices/k8s (prune + selfHeal)      |--+------>|  | NodePort 30080 (10.96.85.94) - /health, /api/summary     |  |  |  |
+|  |  |  |  |  - UI port-forward 8443:443 -> Synced & Healthy              |  | Apply |  | Image: heliosryuu/nt548-service-b:3905c3a                |  |  |  |
 |  |  |  |  +--------------------------------------------------------------+  |       |  +---------------------------+------------------------------+  |  |  |
-|  |  |  +--------------------------------------------------------------------+       |                             | ClusterIP DNS (service-a:8001)   |  |  |
-|  |  |                                                                               |                             v                                  |  |  |
+|  |  |  +--------------------------------------------------------------------+       |                              | ClusterIP DNS (service-a:8001)  |  |  |
+|  |  |                                                                               |                              v                                 |  |  |
 |  |  |  +--------------------------------------------------------------------+       |  +----------------------------------------------------------+  |  |  |
-|  |  |  | [GITOPS PULL MODEL] Security & Simplicity                          |       |  | [ICON: K8s Svc] service-a (:8001)                        |  |  |  |
-|  |  |  |  - Argo CD chu dong keo YAML tu Git, khong can luu kubeconfig CI   |       |  | ClusterIP (Internal) - /health, /api/users               |  |  |  |
+|  |  |  | [GITOPS PULL MODEL] Security & Simplicity                          |       |  | [ICON: K8s Svc] service-a (:8001, Pod 1/1 Running)       |  |  |  |
+|  |  |  |  - Argo CD chu dong keo YAML tu Git, khong can luu kubeconfig CI   |       |  | ClusterIP (10.96.185.255) - /health, /api/users          |  |  |  |
+|  |  |  |  - Khong can mo port nguoc ve may local de trien khai K8s          |       |  | Image: heliosryuu/nt548-service-a:3905c3a                |  |  |  |
 |  |  |  +--------------------------------------------------------------------+       |  +----------------------------------------------------------+  |  |  |
 |  |  |                                                                               +----------------------------------------------------------------+  |  |
 |  |  +---------------------------------------------------------------------------------------------------------------------------------------------------+  |
